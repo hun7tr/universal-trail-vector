@@ -39,8 +39,9 @@ enum Convert {
       --tolerance METERS   export the coarsest level that deviates at most
                            METERS from full detail
 
-    Every .tvr file is read back and checked against the specification before
-    it is written. Exit status: 0 when every file was converted, 1 otherwise.
+    A GPX file without a name gets its file name as the trail name. Every .tvr
+    file is read back and checked against the specification before it is
+    written. Exit status: 0 when every file was converted, 1 otherwise.
     """
 
     enum Direction: String {
@@ -260,7 +261,7 @@ enum Convert {
 
     private static func gpxToTVR(_ job: Job, _ settings: Settings, _ outcome: inout Outcome) throws {
         let source = try Data(contentsOf: URL(fileURLWithPath: job.input), options: .mappedIfSafe)
-        let gpx = try GPXDocument(data: source)
+        let gpx = try GPXDocument(data: source).namedAfterFile(job.input)
         let (net, warnings) = try TrailNetwork.fromGPX(gpx, options: settings.gpx)
         let data = try net.serialize(options: settings.gpx.write)
         // Read the result back before writing it, so that no invalid file is left behind.
@@ -290,14 +291,16 @@ enum Convert {
             }
             level = l
         }
-        let data = Data(try file.gpx(level: level).utf8)
+        let text = try file.gpx(level: level)
+        let data = Data(text.utf8)
         try write(data, to: job.output)
-        let s = file.summary(level: level)
+        // Where edges of a route meet, the shared point is written once.
+        let points = text.split(separator: "\n").lazy.filter { $0.hasPrefix("    <trkpt ") }.count
         outcome.inputBytes = file.data.count
         outcome.outputBytes = data.count
         outcome.warnings = file.warnings
         outcome.summary = "\(Text.bytes(file.data.count)) → \(Text.bytes(data.count)), "
-            + "level \(level) (\(Text.meters(s.tolerance))), \(Text.plural(s.vertices, "point"))"
+            + "level \(level) (\(Text.meters(file.summary(level: level).tolerance))), \(Text.plural(points, "point"))"
     }
 
     private static func write(_ data: Data, to path: String) throws {
@@ -338,5 +341,17 @@ private final class SharedProgress {
         outcomes[index] = outcome
         done += 1
         return done
+    }
+}
+
+extension GPXDocument {
+    /// The document, named after its file if the GPX itself has no name, so
+    /// that a trail of several unnamed or day-by-day tracks is not called
+    /// after its first track.
+    func namedAfterFile(_ path: String) -> GPXDocument {
+        guard (name ?? "").trimmingCharacters(in: .whitespaces).isEmpty else { return self }
+        var named = self
+        named.name = Path.stem(path)
+        return named
     }
 }

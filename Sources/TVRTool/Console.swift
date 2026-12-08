@@ -134,6 +134,13 @@ enum Path {
         return name[name.index(after: dot)...].lowercased()
     }
 
+    /// The file name without folder and extension: "a/b/trail.gpx" -> "trail".
+    static func stem(_ path: String) -> String {
+        let name = lastComponent(path)
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return name }
+        return String(name[..<dot])
+    }
+
     static func replacingExtension(_ path: String, with newExtension: String) -> String {
         var trimmed = path
         while trimmed.count > 1, trimmed.hasSuffix("/") { trimmed.removeLast() }

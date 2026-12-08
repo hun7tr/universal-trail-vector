@@ -209,6 +209,51 @@ final class ToolTests: XCTestCase {
         XCTAssertFalse(exists("a.tvr"))
     }
 
+    func testUnnamedGPXIsNamedAfterItsFile() throws {
+        let gpx = try path("Bear Lake loop.gpx")
+        try """
+        <gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1">
+          <trk><name>Day 1</name><trkseg><trkpt lat="44.0" lon="-110.0"/><trkpt lat="44.01" lon="-110.0"/></trkseg></trk>
+          <trk><name>Day 2</name><trkseg><trkpt lat="44.01" lon="-110.0"/><trkpt lat="44.02" lon="-110.01"/></trkseg></trk>
+        </gpx>
+        """.write(toFile: gpx, atomically: true, encoding: .utf8)
+        let r = tvr("convert", gpx)
+        XCTAssertEqual(r.status, 0, r.output.err)
+        let file = try TVRFile(contentsOf: folder.appendingPathComponent("Bear Lake loop.tvr"))
+        XCTAssertEqual(file.fileTag("name"), "Bear Lake loop")
+        XCTAssertEqual(file.routes.count, 1)
+        XCTAssertEqual(file.string(file.routes[0].name), "Bear Lake loop")
+        XCTAssertEqual(file.string(file.edges[0].name), "Day 1")
+    }
+
+    func testGPXExportCountsWrittenPoints() throws {
+        let source = try copyFixture(tetonTVR, to: "teton.tvr")
+        let r = tvr("convert", source, "--level", "2")
+        XCTAssertEqual(r.status, 0, r.output.err)
+        let written = try String(contentsOfFile: try path("teton.gpx"), encoding: .utf8)
+        let points = written.components(separatedBy: "<trkpt ").count - 1
+        XCTAssertTrue(r.output.out.contains(", \(points) points"), "\(points) points expected in \(r.output.out)")
+    }
+
+    func testSynthKeepsMetadataAndRefusesTrailsPastThePole() throws {
+        let source = try copyFixture(tetonGPX, to: "teton.gpx")
+        let r = tvr("synth", source, try path("long.tvr"), "--copies", "2", "--gpx-out", try path("long.gpx"))
+        XCTAssertEqual(r.status, 0, r.output.err)
+        let doc = try GPXDocument(contentsOf: folder.appendingPathComponent("long.gpx"))
+        XCTAssertEqual(doc.name, "Synthetic long trail (2 copies of Teton Crest Trail — day plan)")
+        XCTAssertEqual(doc.attribution, "OpenStreetMap contributors")
+        XCTAssertEqual(doc.license, "https://opendatacommons.org/licenses/odbl/1-0/")
+
+        let polar = try path("polar.gpx")
+        try """
+        <gpx version="1.1"><trk><trkseg><trkpt lat="89.0" lon="0"/><trkpt lat="89.5" lon="0.5"/></trkseg></trk></gpx>
+        """.write(toFile: polar, atomically: true, encoding: .utf8)
+        let refused = tvr("synth", polar, try path("polar.tvr"), "--copies", "4")
+        XCTAssertEqual(refused.status, 1)
+        XCTAssertTrue(refused.output.err.contains("beyond the pole"), refused.output.err)
+        XCTAssertFalse(exists("polar.tvr"))
+    }
+
     // MARK: inspect
 
     func testInspectTVR() throws {
@@ -217,6 +262,8 @@ final class ToolTests: XCTestCase {
         for expected in ["VALID", "Network:", "Routes", "Levels of detail", "Sections", "all connected"] {
             XCTAssertTrue(r.output.out.contains(expected), "missing \(expected) in\n\(r.output.out)")
         }
+        let strings = r.output.out.split(separator: "\n").first { $0.hasPrefix("  STRS") }
+        XCTAssertTrue(strings?.contains(" -  critical") == true, String(strings ?? "no STRS line"))
 
         let json = tvr("info", tetonTVR.path, "--json")
         XCTAssertEqual(json.status, 0)

@@ -312,6 +312,16 @@ public final class TrailNetwork {
         for (i, n) in nodes.enumerated() { try checkTags(n.tags, "node \(i)") }
         for (i, e) in edges.enumerated() { try checkTags(e.tags, "edge \(i)") }
 
+        // Readers reject latitudes beyond the poles (SPEC.md 4.9), so the writer does too.
+        // `addLine` does not check its points, and an edited or generated line can drift.
+        let maxLatitude = 90 * gridUnits
+        for (i, e) in edges.enumerated() {
+            if let p = e.points.first(where: { abs(Int64($0.y)) > maxLatitude }) {
+                let label = e.name.isEmpty ? "edge \(i)" : "edge \(i) \"\(e.name)\""
+                throw TVRError("\(label): latitude \(Double(p.y) / cs) is beyond the pole (at most 90 degrees)")
+            }
+        }
+
         for (ri, r) in routes.enumerated() {
             let label = r.name.isEmpty ? "route \(ri)" : "route \(ri) \"\(r.name)\""
             try checkTags(r.tags, label)

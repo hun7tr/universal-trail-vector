@@ -14,9 +14,12 @@ enum Bench {
     static let synthHelp = """
     tvr synth IN.gpx OUT.tvr [--copies 87] [--gpx-out OUT.gpx]
 
-    Builds a long synthetic test trail: the track of IN.gpx copied end to end
-    (87 copies of the Teton test track give about 5,000 km), with an
-    alternate around every tenth copy. --gpx-out also writes it as GPX.
+    Builds a long synthetic test trail: the track of IN.gpx copied end to end,
+    with an alternate around every tenth copy. 87 copies of the Teton test
+    track give a main route of 4,619 km and 5,099 km of trail in all. Each
+    copy moves further north-east, so too many copies run past the pole and
+    are refused. --gpx-out also writes the main route (without the
+    alternates) as GPX, for comparing sizes and reading times.
     """
 
     /// Small deterministic random generator for repeatable benchmarks.
@@ -32,6 +35,11 @@ enum Bench {
     }
 
     static func f(_ v: Double, _ digits: Int = 2) -> String { Text.fixed(v, digits) }
+
+    static func xmlEscaped(_ s: String) -> String {
+        s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
+    }
 
     static func bench(_ argv: [String], _ console: Console) throws -> Int32 {
         let args = try Arguments(argv, values: ["gpx", "queries"])
@@ -101,7 +109,7 @@ enum Bench {
             base.append(p)
         }
         guard base.count >= 2 else { throw TVRError("not enough points in \(args.positional[0])") }
-        let copies = try args.int("copies", default: 87, in: 1 ... 100_000)
+        let copies = try args.int("copies", default: 87, in: 1 ... 10_000)
         let dLon = base[base.count - 1].longitude - base[0].longitude
         let dLat = base[base.count - 1].latitude - base[0].latitude
         let net = try TrailNetwork(coordinatePrecision: 5, elevationPrecision: 0, hasElevation: true)
@@ -137,14 +145,22 @@ enum Bench {
         net.setFileTag("generator", "tvr synth")
         var data = Data()
         let tWrite = try milliseconds { data = try net.serialize() }
+        try TVRFile(data: data).validate()
         try data.write(to: URL(fileURLWithPath: args.positional[1]))
         let points = sections.reduce(0) { $0 + $1.count }
-        console.print("wrote \(args.positional[1]): \(Text.bytes(data.count)) from \(points) points "
+        console.print("wrote \(args.positional[1]): \(Text.bytes(data.count)) from \(Text.grouped(points)) points "
             + "(build \(f(tBuild, 0)) ms, write \(f(tWrite, 0)) ms)")
 
         if let out = args.string("gpx-out") {
             var lines = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
-                         "<gpx version=\"1.1\" creator=\"tvr synth\" xmlns=\"http://www.topografix.com/GPX/1/1\">"]
+                         "<gpx version=\"1.1\" creator=\"tvr synth\" xmlns=\"http://www.topografix.com/GPX/1/1\">",
+                         "  <metadata>",
+                         "    <name>\(xmlEscaped(net.fileTags.first { $0.key == "name" }?.value ?? "Synthetic long trail"))</name>"]
+            if let a = gpx.attribution {
+                let license = gpx.license.map { "<license>\(xmlEscaped($0))</license>" } ?? ""
+                lines.append("    <copyright author=\"\(xmlEscaped(a))\">\(license)</copyright>")
+            }
+            lines.append("  </metadata>")
             for (c, pts) in sections.enumerated() {
                 lines.append("  <trk><name>Section \(c + 1)</name><trkseg>")
                 for p in pts {

@@ -268,6 +268,16 @@ final class WriterTests: XCTestCase {
         XCTAssertEqual(Set(file.routes(usingEdge: trunk)), [0, 2, 3])
     }
 
+    func testLatitudeBeyondPoleRejected() throws {
+        // addLine does not check its points; the writer must not produce a file readers reject.
+        let net = try TrailNetwork(hasElevation: false)
+        XCTAssertNotNil(net.addLine([(10, 89.99, nil), (10.01, 90.01, nil)], name: "North"))
+        XCTAssertThrowsError(try net.serialize()) { error in
+            XCTAssertTrue("\(error)".hasPrefix("edge 0 \"North\": latitude 90.0"), "\(error)")
+            XCTAssertTrue("\(error)".contains("is beyond the pole"), "\(error)")
+        }
+    }
+
     func testDisconnectedRouteRejected() throws {
         let net = try TrailNetwork(hasElevation: false)
         let a = try XCTUnwrap(net.addLine([(-110, 43, nil), (-110, 43.01, nil)]))

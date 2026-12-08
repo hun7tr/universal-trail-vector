@@ -407,7 +407,7 @@ enum Reports {
         )
     }
 
-    static func gpx(_ doc: GPXDocument, bytes: Int) -> GPXReport {
+    static func gpx(_ doc: GPXDocument, bytes: Int, path: String) -> GPXReport {
         var lines: [GPXReport.Line] = []
         var segments: [Double] = []
         var west = Double.infinity, south = Double.infinity, east = -Double.infinity, north = -Double.infinity
@@ -437,7 +437,7 @@ enum Reports {
             spacing: Spacing(segments)
         )
         do {
-            let (net, warnings) = try TrailNetwork.fromGPX(doc)
+            let (net, warnings) = try TrailNetwork.fromGPX(doc.namedAfterFile(path))
             let data = try net.serialize()
             let file = try TVRFile(data: data)
             let a = NetworkAnalysis(file)

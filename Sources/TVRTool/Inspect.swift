@@ -76,7 +76,7 @@ enum Inspect {
         if type == "gpx" {
             do {
                 let doc = try GPXDocument(data: data)
-                let gpx = Reports.gpx(doc, bytes: data.count)
+                let gpx = Reports.gpx(doc, bytes: data.count, path: path)
                 return FileReport(file: path, type: type, bytes: data.count, valid: true,
                                   warnings: gpx.conversion?.warnings ?? [], gpx: gpx)
             } catch {
@@ -223,7 +223,8 @@ enum Inspect {
         out.append("Sections")
         var rows: [[String]] = []
         for s in t.sections {
-            rows.append([s.type, Text.grouped(s.bytes) + " bytes", Text.plural(s.records, "record"),
+            // STRS and GEOM hold data without fixed-size records; their count is 0.
+            rows.append([s.type, Text.grouped(s.bytes) + " bytes", s.records == 0 ? "-" : Text.plural(s.records, "record"),
                          s.critical ? "critical" : ""])
         }
         out += Text.table(rows, [.left, .right, .right, .left])
