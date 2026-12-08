@@ -1,0 +1,47 @@
+name: Trail Editor
+
+on:
+  push:
+    paths:
+      - "apps/TrailEditor/**"
+      - "testdata/**"
+      - ".github/workflows/editor.yml"
+  pull_request:
+    paths:
+      - "apps/TrailEditor/**"
+      - "testdata/**"
+      - ".github/workflows/editor.yml"
+  workflow_dispatch:
+
+jobs:
+  core-linux:
+    name: EditorCore tests (Linux)
+    runs-on: ubuntu-latest
+    container: swift:latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: swift --version
+      - name: Test
+        env:
+          EDITORCORE_EXPORT_DIR: ${{ runner.temp }}/editorcore
+        run: swift test --package-path apps/TrailEditor/EditorCore
+      - name: Cross-check written files with the Python prototype
+        run: |
+          apt-get update -qq && apt-get install -y -qq python3 > /dev/null
+          for f in "${{ runner.temp }}"/editorcore/*.tvr; do
+            python3 tools/prototype/tvr.py info "$f"
+          done
+
+  app-macos:
+    name: Build app (macOS)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - run: xcodebuild -version
+      - name: Test EditorCore
+        run: swift test --package-path apps/TrailEditor/EditorCore
+      - name: Build TrailEditor.app
+        run: |
+          xcodebuild -project apps/TrailEditor/TrailEditor.xcodeproj \
+            -scheme TrailEditor -configuration Debug -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO build
