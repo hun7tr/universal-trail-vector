@@ -34,7 +34,16 @@ Requires Swift 5.9 or newer (macOS 13, iOS 16, or Linux). No dependencies.
 
 ```swift
 // Package.swift
-.package(url: "https://github.com/hun7tr/universal-trail-vector.git", branch: "main")
+dependencies: [
+    .package(url: "https://github.com/hun7tr/universal-trail-vector.git", branch: "main"),
+],
+targets: [
+    .target(name: "MyApp", dependencies: [
+        // The package identity is the last part of the URL (or the folder name
+        // for a local path), not the product name.
+        .product(name: "UniversalTrailVector", package: "universal-trail-vector"),
+    ]),
+]
 ```
 
 ```swift
