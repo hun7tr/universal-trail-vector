@@ -26,6 +26,8 @@ iOS and macOS, open source and community driven.
 - [Sources/tvr](Sources/tvr): the `tvr` command-line tool.
 - [tools/prototype](tools/prototype): a Python prototype used to check the
   specification. It writes byte-for-byte the same files as the Swift package.
+- [tools/osm](tools/osm): converts OpenStreetMap routes with alternates to
+  `.tvr` and measures the result; tested with the Continental Divide Trail.
 - [testdata](testdata): test track and converted file.
 
 ## Swift package
