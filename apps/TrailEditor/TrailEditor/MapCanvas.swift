@@ -230,7 +230,9 @@ struct MapCanvas: NSViewRepresentable {
             return v
         }
 
-        func mapView(_ mapView: MKMapView, didSelect annotation: MKAnnotation) {
+        // The annotation-based variant of this callback is iOS only.
+        func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
+            guard let annotation = view.annotation else { return }
             if let a = annotation as? NodeAnnotation { parent.onSelect(.node(a.id)) }
             mapView.deselectAnnotation(annotation, animated: false)
         }
