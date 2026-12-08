@@ -42,8 +42,19 @@ import UniversalTrailVector
 
 // GPX to .tvr
 let gpx = try GPXDocument(contentsOf: URL(fileURLWithPath: "trail.gpx"))
-let (network, warnings) = TrailNetwork.fromGPX(gpx)
+let (network, warnings) = try TrailNetwork.fromGPX(gpx)
 try network.write(to: URL(fileURLWithPath: "trail.tvr"))
+
+// Save a network as an editor does: given ids are kept (SPEC.md 8.3),
+// nothing is simplified, and problems such as routes that do not connect
+// are thrown as readable errors
+let net = try TrailNetwork()
+let a = try net.addNode((-110.800, 43.600, 2050), id: 0x51A7)
+let b = try net.addNode((-110.790, 43.620, 2400), id: 0x51A8)
+let climb = try net.addEdge([(-110.800, 43.600, 2050), (-110.795, 43.610, 2210), (-110.790, 43.620, 2400)],
+                            from: a, to: b, name: "Climb", id: 0xC11B)
+net.addRoute(name: "Main", entries: [RouteEntry(edge: climb)])
+try net.write(to: URL(fileURLWithPath: "edited.tvr"))
 
 // Open a file (memory-mapped, tables checked) and draw the whole trail
 // at a level whose deviation is at most the size of one screen point

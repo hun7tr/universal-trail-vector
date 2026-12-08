@@ -139,7 +139,7 @@ public struct RouteRecord: Hashable {
 public struct RouteEntry: Hashable {
     public var edge: Int
     public var reversed: Bool
-    public init(edge: Int, reversed: Bool) {
+    public init(edge: Int, reversed: Bool = false) {
         self.edge = edge
         self.reversed = reversed
     }

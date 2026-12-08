@@ -6,27 +6,40 @@ import Foundation
 /// as the Python prototype for the same input and settings.
 public final class TrailNetwork {
     public typealias Point = (longitude: Double, latitude: Double, elevation: Double?)
+    public typealias Tags = [(key: String, value: String)]
+
+    public struct Node {
+        public var position: GridPoint
+        /// The stable id to write. Nil derives one from the position.
+        public var id: UInt64?
+        public var tags: Tags = []
+    }
 
     public struct Edge {
         public var startNode: Int
         public var endNode: Int
         public var name: String
         public var points: [GridPoint]
-        public var tags: [(key: String, value: String)] = []
+        public var tags: Tags = []
+        /// The stable id to write. Nil derives one from the geometry.
+        public var id: UInt64?
     }
 
     public struct Route {
         public var name: String
         public var entries: [RouteEntry]
         public var alternateOf: Int?
-        public var tags: [(key: String, value: String)] = []
+        public var tags: Tags = []
+        /// The stable id to write. Nil derives one from the name and the edges.
+        public var id: UInt64?
     }
 
     public struct WriteOptions {
-        /// Tolerances of the levels above level 0, in meters.
+        /// Tolerances of the levels above level 0, in meters, increasing.
         public var levelTolerances: [Double] = [10, 40, 160, 640, 2560]
         public var maxChunkVertices = 1024
-        /// Recorded as the tolerance of level 0 (informative).
+        /// Recorded as the tolerance of level 0 (informative): how far level 0
+        /// may deviate from the source data, in meters.
         public var simplifyMeters = 1.0
         /// Minimum climb or drop that counts for ascent and descent, meters.
         public var ascentThreshold = 5.0
@@ -36,10 +49,10 @@ public final class TrailNetwork {
     public let coordinatePrecision: Int
     public let elevationPrecision: Int
     public let hasElevation: Bool
-    public private(set) var nodes: [GridPoint] = []
+    public private(set) var nodes: [Node] = []
     public private(set) var edges: [Edge] = []
     public private(set) var routes: [Route] = []
-    public private(set) var fileTags: [(key: String, value: String)] = []
+    public private(set) var fileTags: Tags = []
 
     private struct Key: Hashable { let x: Int32, y: Int32 }
     private var nodeIndex: [Key: Int] = [:]
@@ -47,8 +60,15 @@ public final class TrailNetwork {
     let elevationUnits: Int64
     let wrapSpan: Int64
 
-    public init(coordinatePrecision: Int = 5, elevationPrecision: Int = 0, hasElevation: Bool = true) {
-        precondition((5 ... 7).contains(coordinatePrecision) && (0 ... 2).contains(elevationPrecision))
+    /// A network on a grid of 10^-`coordinatePrecision` degrees (5 to 7) with
+    /// elevations in units of 10^-`elevationPrecision` meters (0 to 2).
+    public init(coordinatePrecision: Int = 5, elevationPrecision: Int = 0, hasElevation: Bool = true) throws {
+        guard (5 ... 7).contains(coordinatePrecision) else {
+            throw TVRError("coordinate precision must be 5, 6 or 7 (10^-p degrees), not \(coordinatePrecision)")
+        }
+        guard (0 ... 2).contains(elevationPrecision) else {
+            throw TVRError("elevation precision must be 0, 1 or 2 (10^-q meters), not \(elevationPrecision)")
+        }
         self.coordinatePrecision = coordinatePrecision
         self.elevationPrecision = elevationPrecision
         self.hasElevation = hasElevation
@@ -87,26 +107,13 @@ public final class TrailNetwork {
     private func nodeFor(_ v: GridPoint) -> Int {
         let key = Key(x: v.x, y: v.y)
         if let i = nodeIndex[key] { return i }
-        nodes.append(v)
+        nodes.append(Node(position: v))
         nodeIndex[key] = nodes.count - 1
         return nodes.count - 1
     }
 
-    /// Adds a polyline as an edge. Line ends that coincide on the grid become
-    /// shared nodes. Returns the edge index, or nil if the line has fewer than
-    /// two distinct points.
-    @discardableResult
-    public func addLine(_ points: [Point], name: String = "", simplifyMeters: Double = 1.0) -> Int? {
-        var pts: [GridPoint] = []
-        pts.reserveCapacity(points.count)
-        for p in points {
-            let v = quantize(p)
-            if let last = pts.last, last.sameHorizontal(v) { continue }
-            pts.append(v)
-        }
-        guard pts.count >= 2 else { return nil }
-
-        // Densify segments longer than 1 km (SPEC.md section 6).
+    /// Splits segments longer than 1 km (SPEC.md section 6).
+    private func densified(_ pts: [GridPoint]) -> [GridPoint] {
         var dense: [GridPoint] = [pts[0]]
         dense.reserveCapacity(pts.count)
         for k in 1 ..< pts.count {
@@ -127,7 +134,32 @@ public final class TrailNetwork {
             }
             if !b.sameHorizontal(dense[dense.count - 1]) { dense.append(b) }
         }
-        pts = dense
+        return dense
+    }
+
+    private func checkPoint(_ p: Point, _ what: @autoclosure () -> String) throws {
+        guard p.longitude.isFinite, abs(p.longitude) <= 360, p.latitude.isFinite, (-90 ... 90).contains(p.latitude) else {
+            throw TVRError("\(what()): position \(p.longitude), \(p.latitude) is not a valid longitude and latitude")
+        }
+        if let e = p.elevation, !e.isFinite || abs(e) > 100_000 {
+            throw TVRError("\(what()): elevation \(e) m is out of range")
+        }
+    }
+
+    /// Adds a polyline as an edge, as the GPX converter does. Line ends that
+    /// coincide on the grid become shared nodes. Returns the edge index, or
+    /// nil if the line has fewer than two distinct points.
+    @discardableResult
+    public func addLine(_ points: [Point], name: String = "", simplifyMeters: Double = 1.0) -> Int? {
+        var pts: [GridPoint] = []
+        pts.reserveCapacity(points.count)
+        for p in points {
+            let v = quantize(p)
+            if let last = pts.last, last.sameHorizontal(v) { continue }
+            pts.append(v)
+        }
+        guard pts.count >= 2 else { return nil }
+        pts = densified(pts)
 
         if simplifyMeters > 0, pts.count > 2 {
             let xyz = pts.map { v in
@@ -138,19 +170,80 @@ public final class TrailNetwork {
         }
         let s = nodeFor(pts[0])
         let e = nodeFor(pts[pts.count - 1])
-        pts[0] = nodes[s]
-        pts[pts.count - 1] = nodes[e]
+        pts[0] = nodes[s].position
+        pts[pts.count - 1] = nodes[e].position
         edges.append(Edge(startNode: s, endNode: e, name: name, points: pts))
         return edges.count - 1
     }
 
+    /// Adds a node, for example a junction or the end of a trail, as an editor
+    /// does. Returns its index. Edges attach to nodes by index (`addEdge`) or,
+    /// with `addLine`, by grid position.
+    ///
+    /// Throws if the position is invalid or another node falls on the same
+    /// grid position.
+    @discardableResult
+    public func addNode(_ point: Point, id: UInt64? = nil, tags: Tags = []) throws -> Int {
+        try checkPoint(point, "node \(nodes.count)")
+        let v = quantize(point)
+        let key = Key(x: v.x, y: v.y)
+        if let other = nodeIndex[key] {
+            throw TVRError("node \(nodes.count) falls on the same grid position as node \(other); "
+                + "merge the two nodes or use a finer coordinate precision")
+        }
+        nodes.append(Node(position: v, id: id, tags: tags))
+        nodeIndex[key] = nodes.count - 1
+        return nodes.count - 1
+    }
+
+    /// Adds an edge between two nodes with exactly the given vertices, as an
+    /// editor does. Vertices are quantized, consecutive vertices on the same
+    /// grid position merged and segments longer than 1 km split, but nothing
+    /// is simplified. The first and last vertex are placed on the nodes.
+    /// Returns the edge index.
+    ///
+    /// Throws if a node index or a position is invalid, or if the edge
+    /// collapses to a single grid position.
+    @discardableResult
+    public func addEdge(_ points: [Point], from startNode: Int, to endNode: Int, name: String = "",
+                        id: UInt64? = nil, tags: Tags = []) throws -> Int
+    {
+        let label = name.isEmpty ? "edge \(edges.count)" : "edge \(edges.count) \"\(name)\""
+        guard nodes.indices.contains(startNode), nodes.indices.contains(endNode) else {
+            throw TVRError("\(label): node \(nodes.indices.contains(startNode) ? endNode : startNode) does not exist")
+        }
+        guard points.count >= 2 else { throw TVRError("\(label): needs at least two points") }
+        for p in points { try checkPoint(p, label) }
+
+        let start = nodes[startNode].position, end = nodes[endNode].position
+        var pts: [GridPoint] = [start]
+        pts.reserveCapacity(points.count)
+        for p in points.dropFirst().dropLast() {
+            let v = quantize(p)
+            if !v.sameHorizontal(pts[pts.count - 1]) { pts.append(v) }
+        }
+        if end.sameHorizontal(pts[pts.count - 1]) {
+            guard pts.count > 1 else {
+                throw TVRError("\(label): all its points fall on one grid position; "
+                    + "delete the edge or use a finer coordinate precision")
+            }
+            pts[pts.count - 1] = end
+        } else {
+            pts.append(end)
+        }
+        edges.append(Edge(startNode: startNode, endNode: endNode, name: name, points: densified(pts),
+                          tags: tags, id: id))
+        return edges.count - 1
+    }
+
     /// Adds a route. Peer routes leave `alternateOf` nil; an alternate names
-    /// the index of its parent route.
+    /// the index of its parent route. Entries are checked when the network is
+    /// written.
     @discardableResult
     public func addRoute(name: String, entries: [RouteEntry], alternateOf: Int? = nil,
-                         tags: [(key: String, value: String)] = []) -> Int
+                         tags: Tags = [], id: UInt64? = nil) -> Int
     {
-        routes.append(Route(name: name, entries: entries, alternateOf: alternateOf, tags: tags))
+        routes.append(Route(name: name, entries: entries, alternateOf: alternateOf, tags: tags, id: id))
         return routes.count - 1
     }
 
@@ -169,16 +262,92 @@ public final class TrailNetwork {
         try serialize(options: options).write(to: url)
     }
 
-    public func serialize(options: WriteOptions = WriteOptions()) throws -> Data {
-        guard !edges.isEmpty else { throw TVRError("network has no edges") }
+    /// Checks everything that would make the written file invalid. Messages
+    /// name the object and are meant to be shown to the user.
+    public func check(options: WriteOptions = WriteOptions()) throws {
+        try check(options, routesMustConnect: true)
+    }
+
+    func check(_ options: WriteOptions, routesMustConnect: Bool) throws {
+        guard !edges.isEmpty else { throw TVRError("the network has no edges") }
         guard (2 ... TVRFormat.maxChunkVertices).contains(options.maxChunkVertices) else {
-            throw TVRError("maxChunkVertices out of range")
+            throw TVRError("chunk size must be 2 to \(TVRFormat.maxChunkVertices) vertices, not \(options.maxChunkVertices)")
         }
-        for (ri, r) in routes.enumerated() {
-            guard !r.entries.isEmpty, r.entries.allSatisfy({ $0.edge < edges.count }) else {
-                throw TVRError("route \(ri): bad entries")
+        guard options.simplifyMeters.isFinite, options.simplifyMeters >= 0, options.simplifyMeters < 4_000_000 else {
+            throw TVRError("the level-0 tolerance must be 0 meters or more, not \(options.simplifyMeters)")
+        }
+        var previous = 0.0
+        for t in options.levelTolerances {
+            guard t.isFinite, t > previous, t < 4_000_000 else {
+                throw TVRError("level tolerances must be positive and increasing, not \(options.levelTolerances)")
+            }
+            previous = t
+        }
+        guard options.ascentThreshold.isFinite, options.ascentThreshold >= 0 else {
+            throw TVRError("the ascent threshold must be 0 meters or more, not \(options.ascentThreshold)")
+        }
+
+        func checkIDs(_ ids: [UInt64?], _ kind: String) throws {
+            var seen: [UInt64: Int] = [:]
+            for (i, id) in ids.enumerated() {
+                guard let id else { continue }
+                guard id != 0 else { throw TVRError("\(kind) \(i): the id must not be 0") }
+                if let j = seen.updateValue(i, forKey: id) {
+                    throw TVRError("\(kind)s \(j) and \(i) have the same id \(String(id, radix: 16))")
+                }
             }
         }
+        try checkIDs(nodes.map(\.id), "node")
+        try checkIDs(edges.map(\.id), "edge")
+        try checkIDs(routes.map(\.id), "route")
+
+        func checkTags(_ tags: Tags, _ owner: @autoclosure () -> String) throws {
+            var keys = Set<String>()
+            for (k, _) in tags {
+                guard !k.isEmpty else { throw TVRError("\(owner()): a tag has an empty key") }
+                guard keys.insert(k).inserted else { throw TVRError("\(owner()): tag \"\(k)\" appears twice") }
+            }
+        }
+        try checkTags(fileTags, "file")
+        for (i, n) in nodes.enumerated() { try checkTags(n.tags, "node \(i)") }
+        for (i, e) in edges.enumerated() { try checkTags(e.tags, "edge \(i)") }
+
+        for (ri, r) in routes.enumerated() {
+            let label = r.name.isEmpty ? "route \(ri)" : "route \(ri) \"\(r.name)\""
+            try checkTags(r.tags, label)
+            guard !r.entries.isEmpty else { throw TVRError("\(label) has no edges") }
+            var previousEnd: Int?
+            for entry in r.entries {
+                guard edges.indices.contains(entry.edge) else {
+                    throw TVRError("\(label): edge \(entry.edge) does not exist")
+                }
+                let e = edges[entry.edge]
+                let (s, t) = entry.reversed ? (e.endNode, e.startNode) : (e.startNode, e.endNode)
+                if routesMustConnect, let p = previousEnd, p != s {
+                    throw TVRError("\(label): edge \(entry.edge) does not start where the edge before it ends")
+                }
+                previousEnd = t
+            }
+            var seen: Set<Int> = [ri]
+            var k = ri
+            while let parent = routes[k].alternateOf {
+                guard routes.indices.contains(parent) else {
+                    throw TVRError("\(label): alternate of route \(parent), which does not exist")
+                }
+                guard seen.insert(parent).inserted else {
+                    throw TVRError("\(label): alternates form a cycle (a route is an alternate of itself)")
+                }
+                k = parent
+            }
+        }
+    }
+
+    public func serialize(options: WriteOptions = WriteOptions()) throws -> Data {
+        try serialize(options, routesMustConnect: true)
+    }
+
+    func serialize(_ options: WriteOptions, routesMustConnect: Bool) throws -> Data {
+        try check(options, routesMustConnect: routesMustConnect)
 
         var strings: [String] = [""]
         var stringIndex: [String: UInt32] = ["": 0]
@@ -230,29 +399,37 @@ public final class TrailNetwork {
         }
 
         // Stable ids (deterministic, as in the prototype).
-        var takenNodes = Set<UInt64>(), takenEdges = Set<UInt64>(), takenRoutes = Set<UInt64>()
+        // Given ids are kept (SPEC.md 8.3); derived ones avoid them.
+        var takenNodes = Set(nodes.compactMap(\.id))
+        var takenEdges = Set(edges.compactMap(\.id))
+        var takenRoutes = Set(routes.compactMap(\.id))
         let nodeIDs: [UInt64] = nodes.map { n in
+            if let id = n.id { return id }
             var h = StableIDHasher()
             h.update(Array("node".utf8))
             var w = ByteWriter()
-            w.i32(n.x)
-            w.i32(n.y)
+            w.i32(n.position.x)
+            w.i32(n.position.y)
             h.update(w.bytes)
             return StableIDHasher.unique(h.finalize(), taken: &takenNodes)
         }
         var edgeIDs: [UInt64] = []
         var edgeAscent: [(UInt32, UInt32)] = []
         for e in edges {
-            var h = StableIDHasher()
-            h.update(Array("edge".utf8))
-            var w = ByteWriter()
-            for v in e.points {
-                w.i32(v.x)
-                w.i32(v.y)
-                w.i32(v.z)
+            if let id = e.id {
+                edgeIDs.append(id)
+            } else {
+                var h = StableIDHasher()
+                h.update(Array("edge".utf8))
+                var w = ByteWriter()
+                for v in e.points {
+                    w.i32(v.x)
+                    w.i32(v.y)
+                    w.i32(v.z)
+                }
+                h.update(w.bytes)
+                edgeIDs.append(StableIDHasher.unique(h.finalize(), taken: &takenEdges))
             }
-            h.update(w.bytes)
-            edgeIDs.append(StableIDHasher.unique(h.finalize(), taken: &takenEdges))
             edgeAscent.append(hasElevation ? ascentDescent(e.points.map { Double($0.z) / zs }) : (0, 0))
         }
 
@@ -303,9 +480,9 @@ public final class TrailNetwork {
         var nodeTable = ByteWriter()
         for (i, n) in nodes.enumerated() {
             nodeTable.u64(nodeIDs[i])
-            nodeTable.i32(n.x)
-            nodeTable.i32(n.y)
-            nodeTable.i32(n.z)
+            nodeTable.i32(n.position.x)
+            nodeTable.i32(n.position.y)
+            nodeTable.i32(n.position.z)
             nodeTable.u32(0)
         }
         var edgeTable = ByteWriter()
@@ -349,7 +526,7 @@ public final class TrailNetwork {
                 w.bytes.append(entry.reversed ? 1 : 0)
             }
             h.update(w.bytes)
-            let rid = StableIDHasher.unique(h.finalize(), taken: &takenRoutes)
+            let rid = r.id ?? StableIDHasher.unique(h.finalize(), taken: &takenRoutes)
             routeTable.u64(rid)
             routeTable.u32(sidx(r.name))
             routeTable.u32(0)
@@ -389,6 +566,9 @@ public final class TrailNetwork {
 
         var tagRows: [(UInt32, UInt32, UInt32, UInt32)] = []
         for (k, v) in fileTags { tagRows.append((0, 0, sidx(k), sidx(v))) }
+        for (ni, n) in nodes.enumerated() {
+            for (k, v) in n.tags { tagRows.append((1, UInt32(ni), sidx(k), sidx(v))) }
+        }
         for (ei, e) in edges.enumerated() {
             for (k, v) in e.tags { tagRows.append((2, UInt32(ei), sidx(k), sidx(v))) }
         }

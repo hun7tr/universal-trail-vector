@@ -83,7 +83,7 @@ func convert(_ args: Arguments) throws {
     }
     o.write.maxChunkVertices = args.int("chunk", 1024)
     if let g = args.options["generator"] { o.generator = g }
-    let (net, warnings) = TrailNetwork.fromGPX(gpx, options: o)
+    let (net, warnings) = try TrailNetwork.fromGPX(gpx, options: o)
     for w in warnings { print("warning: \(w)") }
     let data = try net.serialize(options: o.write)
     try data.write(to: URL(fileURLWithPath: args.positional[1]))
@@ -93,7 +93,7 @@ func convert(_ args: Arguments) throws {
 func info(_ args: Arguments) throws {
     guard args.positional.count == 1 else { fail(usageText) }
     let file = try TVRFile(contentsOf: URL(fileURLWithPath: args.positional[0]))
-    let v = try file.validate()
+    _ = try file.validate()
     let ele = file.hasElevation ? "\(f(pow(10, -Double(file.elevationPrecision)), file.elevationPrecision)) m" : "none"
     print("\(args.positional[0]): \(file.data.count) bytes, version \(file.versionMajor).\(file.versionMinor), "
         + "grid 1e-\(file.coordinatePrecision) deg, elevation \(ele): VALID")
@@ -110,12 +110,11 @@ func info(_ args: Arguments) throws {
             + "+\(r.ascentDM / 10) m / -\(r.descentDM / 10) m\(alt)")
     }
     print("levels:")
-    for (li, l) in file.levels.enumerated() {
-        let nv = v.vertices[li].reduce(0) { $0 + $1.count }
-        let nb = l.chunkRange.reduce(0) { $0 + file.chunks[$1].geomLength }
-        let vectors = max(1, nv - file.edges.count)
-        print("  level \(li): tolerance \(f(Double(l.toleranceMM) / 1000, 0)) m, \(l.chunkCount) chunks, "
-            + "\(nv) vertices, \(nb) payload bytes (\(f(Double(nb) / Double(vectors))) B/vector)")
+    for li in file.levels.indices {
+        let l = file.summary(level: li)
+        let vectors = max(1, l.vertices - file.edges.count)
+        print("  level \(li): tolerance \(f(l.tolerance, 0)) m, \(l.chunks) chunks, "
+            + "\(l.vertices) vertices, \(l.payloadBytes) payload bytes (\(f(Double(l.payloadBytes) / Double(vectors))) B/vector)")
     }
     for w in file.warnings { print("warning: \(w)") }
 }
@@ -197,7 +196,7 @@ func synth(_ args: Arguments) throws {
     let copies = args.int("copies", 87)
     let dLon = base[base.count - 1].longitude - base[0].longitude
     let dLat = base[base.count - 1].latitude - base[0].latitude
-    let net = TrailNetwork(coordinatePrecision: 5, elevationPrecision: 0, hasElevation: true)
+    let net = try TrailNetwork(coordinatePrecision: 5, elevationPrecision: 0, hasElevation: true)
     var sections: [[TrailNetwork.Point]] = []
     var previousLast: TrailNetwork.Point?
     let tBuild = milliseconds {

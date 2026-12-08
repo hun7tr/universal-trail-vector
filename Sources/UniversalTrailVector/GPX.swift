@@ -104,6 +104,9 @@ final class GPXParserDelegate: NSObject, XMLParserDelegate {
                   let lon = Double(lonText.trimmingCharacters(in: .whitespacesAndNewlines)),
                   let lat = Double(latText.trimmingCharacters(in: .whitespacesAndNewlines))
             else { return fail(parser, "GPX point without valid lat/lon") }
+            guard lon.isFinite, lat.isFinite, (-180 ... 180).contains(lon), (-90 ... 90).contains(lat) else {
+                return fail(parser, "GPX point with lat/lon out of range: \(latText), \(lonText)")
+            }
             point = (lon, lat)
             pointElevation = nil
         default:
@@ -142,10 +145,10 @@ final class GPXParserDelegate: NSObject, XMLParserDelegate {
             if pointElevation == nil {
                 if text.isEmpty {
                     pointElevation = .some(nil)
-                } else if let v = Double(trimmed) {
+                } else if let v = Double(trimmed), v.isFinite, abs(v) <= 100_000 {
                     pointElevation = .some(v)
                 } else {
-                    return fail(parser, "GPX elevation is not a number: \(trimmed)")
+                    return fail(parser, "GPX elevation is not a usable number: \(trimmed)")
                 }
             }
         case (4, "trkpt", "trkseg"):
@@ -186,13 +189,13 @@ extension TrailNetwork {
     /// Builds a network from GPX: each track segment or route becomes an edge,
     /// coinciding ends become shared nodes, and consecutive connecting lines
     /// are chained into routes. Warnings name lines that were skipped.
-    public static func fromGPX(_ gpx: GPXDocument, options: GPXConversionOptions = .init())
+    public static func fromGPX(_ gpx: GPXDocument, options: GPXConversionOptions = .init()) throws
         -> (network: TrailNetwork, warnings: [String])
     {
         let allPoints = gpx.lines.flatMap(\.points)
         let hasZ = !allPoints.isEmpty && allPoints.allSatisfy { $0.elevation != nil }
-        let net = TrailNetwork(coordinatePrecision: options.coordinatePrecision,
-                               elevationPrecision: options.elevationPrecision, hasElevation: hasZ)
+        let net = try TrailNetwork(coordinatePrecision: options.coordinatePrecision,
+                                   elevationPrecision: options.elevationPrecision, hasElevation: hasZ)
         var warnings: [String] = []
         var edgeList: [Int] = []
         for line in gpx.lines {

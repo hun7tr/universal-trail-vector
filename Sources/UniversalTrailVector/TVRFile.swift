@@ -172,6 +172,30 @@ public final class TVRFile {
         return best
     }
 
+    /// Size figures of one level, for example for a size display.
+    public struct LevelSummary: Hashable {
+        /// Maximum deviation from level 0 in meters (for level 0: from the
+        /// source data, informative).
+        public var tolerance: Double
+        public var chunks: Int
+        /// Vertices of all edges. The vertex that consecutive chunks of an
+        /// edge share counts once.
+        public var vertices: Int
+        /// Bytes of geometry in `GEOM`.
+        public var payloadBytes: Int
+    }
+
+    public func summary(level: Int) -> LevelSummary {
+        let l = levels[level]
+        var vertices = 0
+        for range in edgeChunks[level] where !range.isEmpty { // chunks of one edge
+            vertices += range.reduce(0) { $0 + chunks[$1].vertexCount } - (range.count - 1)
+        }
+        let bytes = l.chunkRange.reduce(0) { $0 + chunks[$1].geomLength }
+        return LevelSummary(tolerance: Double(l.toleranceMM) / 1000, chunks: l.chunkCount, vertices: vertices,
+                            payloadBytes: bytes)
+    }
+
     /// A bounding box around a position, in grid units.
     public func box(longitude: Double, latitude: Double, radius: Double) -> BBox {
         let s = Geodesy.metersPerDegree(latitude: latitude)

@@ -85,6 +85,23 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(file.level(forTolerance: 100_000), file.levels.count - 1)
     }
 
+    func testLevelSummary() throws {
+        var o = GPXConversionOptions()
+        o.write.maxChunkVertices = 100 // several chunks per edge
+        let (net, _) = try TrailNetwork.fromGPX(GPXDocument(contentsOf: tetonGPX), options: o)
+        for data in [try net.serialize(options: o.write), try Data(contentsOf: tetonTVR)] {
+            let file = try TVRFile(data: data)
+            let v = try file.validate()
+            for li in file.levels.indices {
+                let s = file.summary(level: li)
+                XCTAssertEqual(s.vertices, v.vertices[li].reduce(0) { $0 + $1.count })
+                XCTAssertEqual(s.chunks, file.levels[li].chunkCount)
+                XCTAssertEqual(s.payloadBytes, file.levels[li].chunkRange.reduce(0) { $0 + file.chunks[$1].geomLength })
+            }
+        }
+        XCTAssertEqual(try TVRFile(contentsOf: tetonTVR).summary(level: 1).tolerance, 10)
+    }
+
     func testCorruptionDetected() throws {
         var bytes = [UInt8](try Data(contentsOf: tetonTVR))
         bytes[bytes.count - 3] ^= 0x40
@@ -128,7 +145,7 @@ final class WriterTests: XCTestCase {
     func testConvertMatchesPrototypeByteForByte() throws {
         var o = GPXConversionOptions()
         o.generator = prototypeGenerator
-        let (net, warnings) = TrailNetwork.fromGPX(try GPXDocument(contentsOf: tetonGPX), options: o)
+        let (net, warnings) = try TrailNetwork.fromGPX(try GPXDocument(contentsOf: tetonGPX), options: o)
         XCTAssertTrue(warnings.isEmpty)
         let swift = [UInt8](try net.serialize(options: o.write))
         let python = [UInt8](try Data(contentsOf: tetonTVR))
@@ -147,7 +164,7 @@ final class WriterTests: XCTestCase {
         o.simplifyMeters = 0
         o.write.simplifyMeters = 0
         o.write.levelTolerances = []
-        let (net, _) = TrailNetwork.fromGPX(gpx, options: o)
+        let (net, _) = try TrailNetwork.fromGPX(gpx, options: o)
         let file = try TVRFile(data: try net.serialize(options: o.write))
         let v = try file.validate()
         let expected = gpx.lines.flatMap(\.points).map {
@@ -158,13 +175,13 @@ final class WriterTests: XCTestCase {
     }
 
     func testGPXRoundTrip() throws {
-        let (net, _) = TrailNetwork.fromGPX(try GPXDocument(contentsOf: tetonGPX))
+        let (net, _) = try TrailNetwork.fromGPX(try GPXDocument(contentsOf: tetonGPX))
         let a = try TVRFile(data: try net.serialize())
         let gpxText = try a.gpx(level: 0)
         var o = GPXConversionOptions()
         o.simplifyMeters = 0
         o.write.levelTolerances = []
-        let (net2, _) = TrailNetwork.fromGPX(try GPXDocument(data: Data(gpxText.utf8)), options: o)
+        let (net2, _) = try TrailNetwork.fromGPX(try GPXDocument(data: Data(gpxText.utf8)), options: o)
         let b = try TVRFile(data: try net2.serialize(options: o.write))
         var joined: [GridPoint] = []
         for ei in a.edges.indices {
@@ -207,6 +224,12 @@ final class WriterTests: XCTestCase {
         XCTAssertThrowsError(try GPXDocument(data: Data(missingLatitude.utf8))) {
             XCTAssertEqual($0 as? TVRError, TVRError("GPX point without valid lat/lon"))
         }
+        let outOfRange = #"<gpx version="1.1"><trk><trkseg><trkpt lat="91" lon="1"/></trkseg></trk></gpx>"#
+        XCTAssertThrowsError(try GPXDocument(data: Data(outOfRange.utf8))) {
+            XCTAssertTrue("\($0)".contains("out of range"), "\($0)")
+        }
+        let badElevation = #"<gpx version="1.1"><trk><trkseg><trkpt lat="1" lon="1"><ele>nan</ele></trkpt></trkseg></trk></gpx>"#
+        XCTAssertThrowsError(try GPXDocument(data: Data(badElevation.utf8)))
         let unfinished = #"<gpx version="1.1"><trk><trkseg>"#
         XCTAssertThrowsError(try GPXDocument(data: Data(unfinished.utf8))) {
             XCTAssertTrue("\($0)".hasPrefix("GPX is not valid XML"), "\($0)")
@@ -223,7 +246,7 @@ final class WriterTests: XCTestCase {
         }
         let s = (-110.00, 43.00, 2000.0), j = (-110.00, 43.01, 2100.0)
         let e = (-110.00, 43.03, 2250.0), f = (-109.98, 43.02, 2050.0)
-        let net = TrailNetwork()
+        let net = try TrailNetwork()
         let trunk = try XCTUnwrap(net.addLine(line(s, j), name: "Trunk"))
         let west = try XCTUnwrap(net.addLine(line(j, e, bend: -0.003), name: "West"))
         let east = try XCTUnwrap(net.addLine(line(j, e, bend: 0.003), name: "East"))
@@ -246,18 +269,22 @@ final class WriterTests: XCTestCase {
     }
 
     func testDisconnectedRouteRejected() throws {
-        let net = TrailNetwork(hasElevation: false)
+        let net = try TrailNetwork(hasElevation: false)
         let a = try XCTUnwrap(net.addLine([(-110, 43, nil), (-110, 43.01, nil)]))
         let b = try XCTUnwrap(net.addLine([(-109, 43, nil), (-109, 43.01, nil)]))
         net.addRoute(name: "Broken", entries: [.init(edge: a, reversed: false), .init(edge: b, reversed: false)])
-        let file = try TVRFile(data: try net.serialize())
+        XCTAssertThrowsError(try net.serialize()) { error in
+            XCTAssertEqual("\(error)", "route 0 \"Broken\": edge 1 does not start where the edge before it ends")
+        }
+        // The reader catches such a file too.
+        let file = try TVRFile(data: try net.serialize(.init(), routesMustConnect: false))
         XCTAssertThrowsError(try file.validate()) { error in
             XCTAssertTrue("\(error)".contains("do not connect"), "\(error)")
         }
     }
 
     func testAntimeridian() throws {
-        let net = TrailNetwork(hasElevation: false)
+        let net = try TrailNetwork(hasElevation: false)
         let east = (0 ..< 10).map { i -> TrailNetwork.Point in
             (longitude: 179.9990 + Double(i) * 0.0001, latitude: -16.5, elevation: nil)
         }
@@ -274,5 +301,126 @@ final class WriterTests: XCTestCase {
         XCTAssertEqual(v.vertices[0][0].count, 20)
         XCTAssertEqual(Double(file.edges[0].lengthMM) / 1000, 213.4, accuracy: 1.0)
         XCTAssertEqual(file.chunks[0].geomLength, 2 * 19)
+    }
+}
+
+final class EditingTests: XCTestCase {
+    /// Rebuilds the Teton file the way an editor saves it: nodes, edges and
+    /// routes with their ids, nothing simplified. The bytes come out the same.
+    func testEditorStyleRebuildKeepsFileIdentical() throws {
+        let original = try Data(contentsOf: tetonTVR)
+        let file = try TVRFile(data: original)
+        func point(_ g: GridPoint) -> TrailNetwork.Point {
+            let (lon, lat) = file.degrees(g)
+            return (lon, lat, file.elevation(g))
+        }
+        let net = try TrailNetwork(coordinatePrecision: file.coordinatePrecision,
+                                   elevationPrecision: file.elevationPrecision, hasElevation: file.hasElevation)
+        for (i, n) in file.nodes.enumerated() {
+            XCTAssertEqual(try net.addNode(point(n.point), id: n.id, tags: file.tags(.node, index: i)), i)
+        }
+        for (i, e) in file.edges.enumerated() {
+            let pts = try file.vertices(edge: i).map(point)
+            XCTAssertEqual(try net.addEdge(pts, from: e.startNode, to: e.endNode, name: file.string(e.name),
+                                           id: e.id, tags: file.tags(.edge, index: i)), i)
+        }
+        for (i, r) in file.routes.enumerated() {
+            net.addRoute(name: file.string(r.name), entries: Array(file.routeEntries[r.firstEntry ..< r.firstEntry + r.entryCount]),
+                         alternateOf: r.alternateOf, tags: file.tags(.route, index: i), id: r.id)
+        }
+        for (k, v) in file.tags(.file) { net.setFileTag(k, v) }
+        let rebuilt = try net.serialize()
+        XCTAssertEqual(rebuilt.count, original.count)
+        XCTAssertTrue(rebuilt == original, "rebuilt file differs from the original")
+    }
+
+    func testGivenIDsAndNodeTagsAreWritten() throws {
+        let net = try TrailNetwork()
+        let a = try net.addNode((-110.0, 43.0, 2000), id: 0xA, tags: [("name", "Trailhead")])
+        let b = try net.addNode((-110.0, 43.05, 2300), id: 0xB)
+        // 5.6 km without intermediate points: split into segments of at most 1 km.
+        let e = try net.addEdge([(-110.000001, 43.0, 2000), (-110.0, 43.050001, 2300)], from: a, to: b,
+                                name: "Climb", id: 0xE, tags: [("surface", "gravel")])
+        let r = net.addRoute(name: "Up", entries: [.init(edge: e, reversed: false)], id: 0x1)
+        net.addRoute(name: "Down", entries: [.init(edge: e, reversed: true)], alternateOf: r) // derived id
+        let file = try TVRFile(data: try net.serialize())
+        let v = try file.validate()
+        XCTAssertEqual(file.nodes.map(\.id), [0xA, 0xB])
+        XCTAssertEqual(file.edges[0].id, 0xE)
+        XCTAssertEqual(file.routes[0].id, 0x1)
+        XCTAssertNotEqual(file.routes[1].id, 0)
+        XCTAssertEqual(file.tags(.node, index: 0).map { $0.value }, ["Trailhead"])
+        XCTAssertEqual(file.tags(.edge, index: 0).map { $0.key }, ["surface"])
+        XCTAssertEqual(v.vertices[0][0].first, file.nodes[0].point)
+        XCTAssertEqual(v.vertices[0][0].last, file.nodes[1].point)
+        XCTAssertEqual(v.vertices[0][0].count, 7) // 5.56 km in 6 pieces
+        XCTAssertEqual(Double(file.edges[0].lengthMM) / 1000, 5554.7, accuracy: 1)
+    }
+
+    func testEditorErrorsAreReadable() throws {
+        let net = try TrailNetwork()
+        let a = try net.addNode((-110.0, 43.0, nil), id: 7)
+        let b = try net.addNode((-110.0, 43.01, nil))
+        XCTAssertThrowsError(try net.addNode((-110.000001, 43.000001, nil))) {
+            XCTAssertEqual("\($0)", "node 2 falls on the same grid position as node 0; "
+                + "merge the two nodes or use a finer coordinate precision")
+        }
+        XCTAssertThrowsError(try net.addEdge([(-110.0, 43.0, nil), (-110.000001, 43.0, nil)], from: a, to: a, name: "Tiny")) {
+            XCTAssertEqual("\($0)", "edge 0 \"Tiny\": all its points fall on one grid position; "
+                + "delete the edge or use a finer coordinate precision")
+        }
+        XCTAssertThrowsError(try net.addEdge([(-110.0, 43.0, nil), (-110.0, 43.01, nil)], from: a, to: 9)) {
+            XCTAssertEqual("\($0)", "edge 0: node 9 does not exist")
+        }
+        XCTAssertThrowsError(try net.addEdge([(-110.0, 43.0, nil), (-110.0, 95, nil)], from: a, to: b)) {
+            XCTAssertTrue("\($0)".contains("not a valid longitude and latitude"), "\($0)")
+        }
+        XCTAssertThrowsError(try TrailNetwork(coordinatePrecision: 9)) {
+            XCTAssertTrue("\($0)".hasPrefix("coordinate precision must be"), "\($0)")
+        }
+        XCTAssertTrue(net.edges.isEmpty, "failed calls must not add anything")
+
+        // Problems found when writing: each case on a fresh network with
+        // two edges, 0 (south to middle) and 1 (middle to east).
+        func expect(_ message: String, options: TrailNetwork.WriteOptions = .init(),
+                    file: StaticString = #filePath, line: UInt = #line,
+                    _ build: (TrailNetwork) throws -> Void) throws
+        {
+            let net = try TrailNetwork(hasElevation: false)
+            let s = try net.addNode((-110.0, 43.0, nil))
+            let m = try net.addNode((-110.0, 43.01, nil))
+            let e = try net.addNode((-109.99, 43.01, nil))
+            try net.addEdge([(-110.0, 43.0, nil), (-110.0, 43.01, nil)], from: s, to: m, id: 5)
+            try net.addEdge([(-110.0, 43.01, nil), (-109.99, 43.01, nil)], from: m, to: e, id: 6)
+            try build(net)
+            XCTAssertThrowsError(try net.serialize(options: options), file: file, line: line) {
+                XCTAssertEqual("\($0)", message, file: file, line: line)
+            }
+        }
+        let both: [RouteEntry] = [.init(edge: 0, reversed: false), .init(edge: 1, reversed: false)]
+        try expect("edges 0 and 2 have the same id 5") { net in
+            _ = try net.addEdge([(-110.0, 43.0, nil), (-109.99, 43.01, nil)], from: 0, to: 2, id: 5)
+        }
+        try expect("route 0: the id must not be 0") { net in
+            _ = net.addRoute(name: "", entries: both, id: 0)
+        }
+        try expect("route 0 \"Wrong way\": edge 1 does not start where the edge before it ends") { net in
+            _ = net.addRoute(name: "Wrong way", entries: [.init(edge: 0, reversed: false), .init(edge: 1, reversed: true)])
+        }
+        try expect("route 0 \"A\": alternates form a cycle (a route is an alternate of itself)") { net in
+            net.addRoute(name: "A", entries: both, alternateOf: 1)
+            net.addRoute(name: "B", entries: both, alternateOf: 0)
+        }
+        try expect("route 0 \"A\": alternate of route 5, which does not exist") { net in
+            _ = net.addRoute(name: "A", entries: both, alternateOf: 5)
+        }
+        try expect("edge 2: tag \"surface\" appears twice") { net in
+            try net.addEdge([(-110.0, 43.0, nil), (-109.99, 43.01, nil)], from: 0, to: 2,
+                            tags: [("surface", "rock"), ("surface", "gravel")])
+            net.addRoute(name: "", entries: both)
+        }
+        var options = TrailNetwork.WriteOptions()
+        options.levelTolerances = [40, 10]
+        try expect("level tolerances must be positive and increasing, not [40.0, 10.0]", options: options) { _ in }
     }
 }
