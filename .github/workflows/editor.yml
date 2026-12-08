@@ -1,7 +1,10 @@
 name: Trail Editor
 
+# One run per pull-request commit and per push to main. macOS minutes count
+# ten times on a private repository, so branch pushes without a PR do not run.
 on:
   push:
+    branches: [main]
     paths:
       - "apps/TrailEditor/**"
       - "testdata/**"
@@ -12,6 +15,10 @@ on:
       - "testdata/**"
       - ".github/workflows/editor.yml"
   workflow_dispatch:
+
+concurrency:
+  group: trail-editor-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   core-linux:

@@ -22,7 +22,9 @@ public struct GPXDocument: Sendable {
 public enum GPXParser {
     public static func parse(_ data: Data) throws -> GPXDocument {
         let delegate = Delegate()
-        let parser = XMLParser(data: data)
+        // Through a stream: XMLParser(data:) fails on Linux for files over 10 MB
+        // (libxml2 limit), and long-distance trails as GPX are larger than that.
+        let parser = XMLParser(stream: InputStream(data: data))
         parser.delegate = delegate
         guard parser.parse() else {
             let msg = parser.parserError.map { $0.localizedDescription } ?? "unbekannter Fehler"
