@@ -12,10 +12,14 @@ let package = Package(
         .library(name: "EditorCore", targets: ["EditorCore"]),
     ],
     dependencies: [
-        .package(path: "../../.."),
+        // The reference implementation at the repository root. The name lets
+        // targets refer to it regardless of what the checkout folder is called.
+        .package(name: "UniversalTrailVector", path: "../../.."),
     ],
     targets: [
-        .target(name: "EditorCore", dependencies: ["UniversalTrailVector"]),
+        .target(name: "EditorCore", dependencies: [
+            .product(name: "UniversalTrailVector", package: "UniversalTrailVector"),
+        ]),
         .testTarget(name: "EditorCoreTests", dependencies: ["EditorCore"]),
     ]
 )
