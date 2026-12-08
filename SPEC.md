@@ -445,15 +445,20 @@ f  = 1 / 298.257223563
 e2 = f × (2 − f)
 
 φm = (φ1 + φ2) / 2
-w  = 1 − e2 × sin²(φm)
-M  = a × (1 − e2) / w^1.5          ; meridional radius of curvature
+s  = sin(φm)
+w  = 1 − e2 × s × s
+M  = a × (1 − e2) / (w × sqrt(w))  ; meridional radius of curvature
 N  = a / sqrt(w)                   ; prime vertical radius of curvature
 Δλ = λ2 − λ1, wrapped to [−π, π)
 
 dy = (φ2 − φ1) × M
 dx = Δλ × N × cos(φm)
-d  = sqrt(dx² + dy²)               ; meters
+d  = sqrt(dx × dx + dy × dy)       ; meters
 ```
+
+The formula uses only basic arithmetic, `sqrt`, `sin` and `cos`, so results
+are reproducible across platforms (`sqrt` is exactly rounded in IEEE 754;
+`sin` and `cos` may differ in the last bit between math libraries).
 
 - The length of an edge is the sum of its level-0 segment distances, computed
   in double precision and rounded to the nearest millimeter for `length_mm`.
