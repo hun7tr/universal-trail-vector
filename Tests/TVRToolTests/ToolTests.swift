@@ -1,0 +1,318 @@
+import Foundation
+import XCTest
+@testable import TVRTool
+import UniversalTrailVector
+
+private let testData = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("testdata")
+private let tetonGPX = testData.appendingPathComponent("teton-crest-trail.gpx")
+private let tetonTVR = testData.appendingPathComponent("teton-crest-trail.tvr")
+private let prototypeGenerator = "Universal Trail Vector prototype (tools/prototype/tvr.py)"
+
+/// Collects what the tool prints.
+private final class Captured {
+    private let lock = NSLock()
+    private var outLines: [String] = []
+    private var errLines: [String] = []
+
+    var out: String { lock.lock(); defer { lock.unlock() }; return outLines.joined(separator: "\n") }
+    var err: String { lock.lock(); defer { lock.unlock() }; return errLines.joined(separator: "\n") }
+
+    var console: Console {
+        Console(out: { [self] line in lock.lock(); outLines.append(line); lock.unlock() },
+                err: { [self] line in lock.lock(); errLines.append(line); lock.unlock() })
+    }
+}
+
+final class ToolTests: XCTestCase {
+    var folder: URL!
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("tvr-tool-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// A path inside the test folder; creates the parent folders.
+    func path(_ relative: String) throws -> String {
+        let url = folder.appendingPathComponent(relative)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return url.path
+    }
+
+    func copyFixture(_ source: URL, to relative: String) throws -> String {
+        let target = try path(relative)
+        try FileManager.default.copyItem(atPath: source.path, toPath: target)
+        return target
+    }
+
+    fileprivate func tvr(_ arguments: String...) -> (status: Int32, output: Captured) {
+        let captured = Captured()
+        let status = TVRTool.run(arguments, console: captured.console)
+        return (status, captured)
+    }
+
+    func exists(_ relative: String) -> Bool {
+        FileManager.default.fileExists(atPath: folder.appendingPathComponent(relative).path)
+    }
+
+    // MARK: Basics
+
+    func testHelpVersionAndUnknownCommand() {
+        let version = tvr("--version")
+        XCTAssertEqual(version.status, 0)
+        XCTAssertTrue(version.output.out.contains("file format 0.1"), version.output.out)
+
+        let help = tvr("convert", "--help")
+        XCTAssertEqual(help.status, 0)
+        XCTAssertTrue(help.output.out.contains("--out-dir"))
+
+        XCTAssertEqual(tvr("help", "inspect").output.out, Inspect.help)
+        XCTAssertEqual(tvr("frobnicate").status, 2)
+        XCTAssertEqual(tvr().status, 2)
+    }
+
+    func testArgumentParsing() throws {
+        let a = try Arguments(["a", "--level=2", "-o", "x.gpx", "--json", "b", "--", "--c"],
+                              values: ["level", "output"], flags: ["json"], aliases: ["o": "output"])
+        XCTAssertEqual(a.positional, ["a", "b", "--c"])
+        XCTAssertEqual(a.string("output"), "x.gpx")
+        XCTAssertEqual(try a.int("level", default: 0), 2)
+        XCTAssertTrue(a.flag("json"))
+        XCTAssertThrowsError(try Arguments(["--nope"], values: []))
+        XCTAssertThrowsError(try Arguments(["--level"], values: ["level"]))
+        XCTAssertThrowsError(try Arguments(["--json=1"], values: [], flags: ["json"]))
+        XCTAssertThrowsError(try Arguments(["--level", "x"], values: ["level"]).int("level", default: 0))
+        XCTAssertThrowsError(try Arguments(["--level", "9"], values: ["level"]).int("level", default: 0, in: 0 ... 5))
+    }
+
+    func testPaths() {
+        XCTAssertEqual(Path.replacingExtension("a/b/trail.gpx", with: "tvr"), "a/b/trail.tvr")
+        XCTAssertEqual(Path.replacingExtension("trail.v2.GPX", with: "tvr"), "trail.v2.tvr")
+        XCTAssertEqual(Path.replacingExtension("noext", with: "tvr"), "noext.tvr")
+        XCTAssertEqual(Path.fileExtension("x/Trail.GPX"), "gpx")
+        XCTAssertEqual(Path.fileExtension(".hidden"), "")
+        XCTAssertEqual(Path.join("dir/", "a.gpx"), "dir/a.gpx")
+        XCTAssertEqual(Text.grouped(1_234_567), "1,234,567")
+        XCTAssertEqual(Text.grouped(-1000), "-1,000")
+        XCTAssertEqual(Text.grouped(999), "999")
+    }
+
+    // MARK: convert
+
+    func testConvertOneFileNextToIt() throws {
+        let gpx = try copyFixture(tetonGPX, to: "teton.gpx")
+        let r = tvr("convert", gpx, "--generator", prototypeGenerator)
+        XCTAssertEqual(r.status, 0, r.output.err)
+        XCTAssertTrue(r.output.out.contains("teton.gpx → "), r.output.out)
+        // Same settings as the prototype: the same bytes as the reference file.
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("teton.tvr")), try Data(contentsOf: tetonTVR))
+    }
+
+    func testOlderTwoFileFormStillWorks() throws {
+        let gpx = try copyFixture(tetonGPX, to: "teton.gpx")
+        let target = folder.appendingPathComponent("out/custom.tvr").path
+        let r = tvr("convert", gpx, target, "--precision", "6", "--levels", "none")
+        XCTAssertEqual(r.status, 0, r.output.err)
+        let file = try TVRFile(contentsOf: URL(fileURLWithPath: target))
+        try file.validate()
+        XCTAssertEqual(file.coordinatePrecision, 6)
+        XCTAssertEqual(file.levels.count, 1)
+
+        let back = folder.appendingPathComponent("back.gpx").path
+        XCTAssertEqual(tvr("togpx", target, back, "--level", "0").status, 0)
+        XCTAssertEqual(try String(contentsOfFile: back, encoding: .utf8), try file.gpx(level: 0))
+    }
+
+    func testConvertFolderIntoOutDir() throws {
+        _ = try copyFixture(tetonGPX, to: "in/a.gpx")
+        _ = try copyFixture(tetonGPX, to: "in/sub/b.GPX")
+        _ = try copyFixture(tetonGPX, to: "in/.hidden/c.gpx")
+        _ = try copyFixture(tetonGPX, to: "in/._d.gpx")
+        try "notes".write(toFile: try path("in/notes.txt"), atomically: true, encoding: .utf8)
+
+        let r = tvr("convert", folder.appendingPathComponent("in").path,
+                    "--out-dir", folder.appendingPathComponent("out").path, "--jobs", "2")
+        XCTAssertEqual(r.status, 0, r.output.err)
+        XCTAssertTrue(exists("out/a.tvr"))
+        XCTAssertTrue(exists("out/sub/b.tvr"))
+        XCTAssertFalse(exists("out/.hidden/c.tvr"))
+        XCTAssertFalse(exists("out/._d.tvr"))
+        XCTAssertTrue(r.output.out.contains("Converted 2 of 2 files"), r.output.out)
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("out/a.tvr")),
+                       try Data(contentsOf: folder.appendingPathComponent("out/sub/b.tvr")))
+
+        // Back to GPX: the folder now holds .tvr files.
+        let back = tvr("convert", folder.appendingPathComponent("out").path, "--to", "gpx", "--quiet")
+        XCTAssertEqual(back.status, 0, back.output.err)
+        XCTAssertTrue(exists("out/a.gpx"))
+        XCTAssertTrue(exists("out/sub/b.gpx"))
+        XCTAssertEqual(back.output.out.split(separator: "\n").count, 1, "--quiet prints only the total")
+        XCTAssertTrue(back.output.out.hasPrefix("Converted 2 of 2 files"), back.output.out)
+    }
+
+    func testBatchGoesOnAfterAFailure() throws {
+        let good = try copyFixture(tetonGPX, to: "good.gpx")
+        let bad = try path("bad.gpx")
+        try "<gpx><trk>".write(toFile: bad, atomically: true, encoding: .utf8)
+        let empty = try path("empty.gpx")
+        try "<gpx version=\"1.1\"><wpt lat=\"1\" lon=\"2\"/></gpx>".write(toFile: empty, atomically: true, encoding: .utf8)
+
+        let r = tvr("convert", good, bad, empty)
+        XCTAssertEqual(r.status, 1)
+        XCTAssertTrue(exists("good.tvr"))
+        XCTAssertFalse(exists("bad.tvr"))
+        XCTAssertFalse(exists("empty.tvr"))
+        XCTAssertTrue(r.output.err.contains("bad.gpx: FAILED"), r.output.err)
+        XCTAssertTrue(r.output.err.contains("empty.gpx: FAILED"), r.output.err)
+        XCTAssertTrue(r.output.out.contains("Converted 1 of 3 files (2 failed)"), r.output.out)
+    }
+
+    func testLevelChoiceWhenExportingGPX() throws {
+        let source = try copyFixture(tetonTVR, to: "teton.tvr")
+        let file = try TVRFile(contentsOf: tetonTVR)
+
+        let r = tvr("convert", source, "-o", try path("coarse.gpx"), "--level", "2")
+        XCTAssertEqual(r.status, 0, r.output.err)
+        XCTAssertEqual(try String(contentsOfFile: try path("coarse.gpx"), encoding: .utf8), try file.gpx(level: 2))
+
+        let t = tvr("convert", source, "-o", try path("tolerance.gpx"), "--tolerance", "50")
+        XCTAssertEqual(t.status, 0, t.output.err)
+        XCTAssertEqual(try String(contentsOfFile: try path("tolerance.gpx"), encoding: .utf8),
+                       try file.gpx(level: file.level(forTolerance: 50)))
+
+        let missing = tvr("convert", source, "--level", "99")
+        XCTAssertEqual(missing.status, 1)
+        XCTAssertTrue(missing.output.err.contains("does not exist"), missing.output.err)
+    }
+
+    func testMistakesAreCaughtBeforeWriting() throws {
+        let a = try copyFixture(tetonGPX, to: "a.gpx")
+        let b = try copyFixture(tetonGPX, to: "b/a.gpx")
+        let out = folder.appendingPathComponent("out").path
+
+        let clash = tvr("convert", a, b, "--out-dir", out)
+        XCTAssertEqual(clash.status, 2)
+        XCTAssertTrue(clash.output.err.contains("would both be written"), clash.output.err)
+        XCTAssertFalse(exists("out"))
+
+        XCTAssertEqual(tvr("convert", a, b, "-o", try path("x.tvr")).status, 2)
+        XCTAssertEqual(tvr("convert", try path("missing.gpx")).status, 2)
+        XCTAssertEqual(tvr("convert", a, "--precision", "9").status, 2)
+        XCTAssertEqual(tvr("convert", a, "--levels", "40,10").status, 2)
+        XCTAssertEqual(tvr("convert", a, "--to", "gpx").status, 2)
+        XCTAssertEqual(tvr("convert", a, "-o", a).status, 2)
+        XCTAssertFalse(exists("a.tvr"))
+    }
+
+    // MARK: inspect
+
+    func testInspectTVR() throws {
+        let r = tvr("inspect", tetonTVR.path)
+        XCTAssertEqual(r.status, 0, r.output.err)
+        for expected in ["VALID", "Network:", "Routes", "Levels of detail", "Sections", "all connected"] {
+            XCTAssertTrue(r.output.out.contains(expected), "missing \(expected) in\n\(r.output.out)")
+        }
+
+        let json = tvr("info", tetonTVR.path, "--json")
+        XCTAssertEqual(json.status, 0)
+        XCTAssertTrue(json.output.out.contains("\"junctions\" : "), json.output.out)
+        let report = try JSONDecoder().decode(FileReport.self, from: Data(json.output.out.utf8))
+        XCTAssertTrue(report.valid)
+        XCTAssertEqual(report.type, "tvr")
+        let file = try TVRFile(contentsOf: tetonTVR)
+        let network = try XCTUnwrap(report.tvr?.network)
+        XCTAssertEqual(network.nodes, file.nodes.count)
+        XCTAssertEqual(network.edges, file.edges.count)
+        XCTAssertEqual(network.junctions, 0)
+        XCTAssertEqual(network.pieces, 1)
+        XCTAssertEqual(report.tvr?.levels.count, file.levels.count)
+        XCTAssertEqual(report.tvr?.levels.first?.vertices, file.summary(level: 0).vertices)
+        let route = try XCTUnwrap(report.tvr?.routes.first)
+        XCTAssertEqual(route.lengthKm, Double(file.routes[0].lengthMM) / 1e6, accuracy: 0.001)
+    }
+
+    func testInspectFindsJunctionsAlternatesAndLooseEnds() throws {
+        func line(_ a: (Double, Double, Double), _ b: (Double, Double, Double), bend: Double = 0) -> [TrailNetwork.Point] {
+            (0 ... 25).map { i in
+                let t = Double(i) / 25
+                return (longitude: a.0 + (b.0 - a.0) * t + bend * sin(.pi * t), latitude: a.1 + (b.1 - a.1) * t,
+                        elevation: a.2 + (b.2 - a.2) * t)
+            }
+        }
+        let s = (-110.00, 43.00, 2000.0), j = (-110.00, 43.01, 2100.0)
+        let e = (-110.00, 43.03, 2250.0), f = (-109.98, 43.02, 2050.0)
+        let net = try TrailNetwork()
+        let trunk = try XCTUnwrap(net.addLine(line(s, j), name: "Trunk"))
+        let west = try XCTUnwrap(net.addLine(line(j, e, bend: -0.003), name: "West"))
+        let east = try XCTUnwrap(net.addLine(line(j, e, bend: 0.003), name: "East"))
+        let branch = try XCTUnwrap(net.addLine(line(j, f), name: "Branch"))
+        // A piece of trail that touches nothing else, as when GPX lines do not meet exactly.
+        _ = try XCTUnwrap(net.addLine(line((-109.90, 43.00, 2000), (-109.90, 43.01, 2000)), name: "Loose"))
+        let main = net.addRoute(name: "Main", entries: [.init(edge: trunk), .init(edge: west)])
+        net.addRoute(name: "East alternate", entries: [.init(edge: east)], alternateOf: main)
+        net.addRoute(name: "North branch", entries: [.init(edge: trunk), .init(edge: branch)])
+        let networkPath = try path("network.tvr")
+        try net.serialize().write(to: URL(fileURLWithPath: networkPath))
+
+        let file = try TVRFile(contentsOf: URL(fileURLWithPath: networkPath))
+        let report = Reports.tvr(file, geometry: try file.validate())
+        XCTAssertEqual(report.network.junctions, 1)
+        XCTAssertEqual(report.network.pieces, 2)
+        XCTAssertEqual(report.network.openEnds, 4) // start, branch end, both ends of the loose piece
+        XCTAssertEqual(report.network.edgesWithoutRoute, 1)
+        XCTAssertEqual(report.junctions.first?.edges, 4)
+        XCTAssertEqual(report.junctions.first?.routes, [0, 1, 2])
+        XCTAssertEqual(report.junctions.first?.position, Position(longitude: j.0, latitude: j.1))
+        XCTAssertEqual(report.routes[0].alternates, [1])
+        XCTAssertEqual(report.routes[1].alternateOf, 0)
+        XCTAssertEqual(report.routes[1].joinsParent, true)
+        XCTAssertEqual(report.routes[0].junctions, 1)
+        XCTAssertEqual(report.network.lengthKm, report.edges.reduce(0) { $0 + $1.lengthKm }, accuracy: 0.01)
+
+        let r = tvr("inspect", networkPath, "--edges")
+        XCTAssertEqual(r.status, 0, r.output.err)
+        for expected in ["1 junction", "2 separate pieces", "alternate of 0", "Junctions", "Edges", "Loose",
+                         "note: The trail falls apart"] {
+            XCTAssertTrue(r.output.out.contains(expected), "missing \(expected) in\n\(r.output.out)")
+        }
+    }
+
+    func testInspectGPXShowsTracksAndConversion() throws {
+        let r = tvr("inspect", tetonGPX.path, "--json")
+        XCTAssertEqual(r.status, 0, r.output.err)
+        let report = try JSONDecoder().decode(FileReport.self, from: Data(r.output.out.utf8))
+        let gpx = try XCTUnwrap(report.gpx)
+        XCTAssertEqual(gpx.points, 2733)
+        XCTAssertEqual(gpx.lines.count, 4)
+        XCTAssertTrue(gpx.hasElevation)
+        XCTAssertEqual(gpx.conversion?.routes, 1)
+        XCTAssertEqual(gpx.conversion?.pieces, 1)
+
+        let text = tvr("inspect", tetonGPX.path)
+        XCTAssertTrue(text.output.out.contains("Tracks and routes"), text.output.out)
+        XCTAssertTrue(text.output.out.contains("As .tvr (default settings)"), text.output.out)
+    }
+
+    func testInspectReportsBrokenFiles() throws {
+        let garbage = try path("garbage.tvr")
+        try Data("not a trail".utf8).write(to: URL(fileURLWithPath: garbage))
+        var corrupt = try Data(contentsOf: tetonTVR)
+        corrupt[corrupt.count - 10] ^= 0xFF
+        let damaged = try path("damaged.tvr")
+        try corrupt.write(to: URL(fileURLWithPath: damaged))
+
+        let r = tvr("inspect", garbage, damaged, tetonTVR.path)
+        XCTAssertEqual(r.status, 1)
+        XCTAssertTrue(r.output.out.contains("INVALID"), r.output.out)
+
+        let json = tvr("inspect", garbage, tetonTVR.path, "--json")
+        let reports = try JSONDecoder().decode([FileReport].self, from: Data(json.output.out.utf8))
+        XCTAssertEqual(reports.map(\.valid), [false, true])
+        XCTAssertNotNil(reports[0].error)
+    }
+}

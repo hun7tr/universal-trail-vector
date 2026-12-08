@@ -24,14 +24,25 @@ jobs:
       - run: swift --version
       - run: swift build
       - run: swift test
-      - name: Benchmark with a synthetic 5,000 km trail
+      - name: Command-line tool
         run: |
           swift build -c release
-          .build/release/tvr info testdata/teton-crest-trail.tvr
+          .build/release/tvr inspect testdata/teton-crest-trail.tvr
+          .build/release/tvr inspect testdata/teton-crest-trail.gpx
+          mkdir -p /tmp/batch/in/sub
+          cp testdata/teton-crest-trail.gpx /tmp/batch/in/a.gpx
+          cp testdata/teton-crest-trail.gpx /tmp/batch/in/sub/b.gpx
+          .build/release/tvr convert /tmp/batch/in --out-dir /tmp/batch/out
+          .build/release/tvr convert /tmp/batch/out --to gpx --level 2
+          .build/release/tvr inspect /tmp/batch/out --json > /tmp/batch/report.json
+          head -c 600 /tmp/batch/report.json
+      - name: Benchmark with a synthetic 5,000 km trail
+        run: |
           .build/release/tvr synth testdata/teton-crest-trail.gpx /tmp/long.tvr --copies 87 --gpx-out /tmp/long.gpx
-          .build/release/tvr info /tmp/long.tvr
+          .build/release/tvr inspect /tmp/long.tvr
           .build/release/tvr bench /tmp/long.tvr --gpx /tmp/long.gpx
           .build/release/tvr bench testdata/teton-crest-trail.tvr --gpx testdata/teton-crest-trail.gpx
+          .build/release/tvr convert /tmp/long.gpx -o /tmp/long-from-gpx.tvr
 
   # macOS runners count 10x against the free Actions minutes of private
   # repositories, so this job runs only on main and when started by hand.
@@ -47,7 +58,7 @@ jobs:
         run: |
           swift build -c release
           .build/release/tvr synth testdata/teton-crest-trail.gpx /tmp/long.tvr --copies 87 --gpx-out /tmp/long.gpx
-          .build/release/tvr info /tmp/long.tvr
+          .build/release/tvr inspect /tmp/long.tvr
           .build/release/tvr bench /tmp/long.tvr --gpx /tmp/long.gpx
 
   prototype:

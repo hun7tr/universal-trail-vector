@@ -10,7 +10,10 @@ let package = Package(
     ],
     targets: [
         .target(name: "UniversalTrailVector"),
-        .executableTarget(name: "tvr", dependencies: ["UniversalTrailVector"]),
+        // The commands of the `tvr` tool, in a library so that tests can run them.
+        .target(name: "TVRTool", dependencies: ["UniversalTrailVector"]),
+        .executableTarget(name: "tvr", dependencies: ["TVRTool"]),
         .testTarget(name: "UniversalTrailVectorTests", dependencies: ["UniversalTrailVector"]),
+        .testTarget(name: "TVRToolTests", dependencies: ["TVRTool", "UniversalTrailVector"]),
     ]
 )
