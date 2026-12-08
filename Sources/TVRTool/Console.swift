@@ -108,7 +108,9 @@ enum Text {
                 let right = i < align.count && align[i] == .right
                 cells.append(right ? pad + cell : (i == row.count - 1 ? cell : cell + pad))
             }
-            return indent + cells.joined(separator: "  ")
+            var line = indent + cells.joined(separator: "  ")
+            while line.hasSuffix(" ") { line.removeLast() }
+            return line
         }
     }
 }

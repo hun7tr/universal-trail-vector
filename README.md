@@ -89,18 +89,47 @@ if let here = try file.nearestPosition(longitude: lon, latitude: lat) {
 
 ```sh
 swift build -c release
-.build/release/tvr convert testdata/teton-crest-trail.gpx out.tvr   # GPX to .tvr
-.build/release/tvr info out.tvr                                      # validate and describe
-.build/release/tvr togpx out.tvr out.gpx --level 0                   # .tvr to GPX
-.build/release/tvr bench out.tvr --gpx testdata/teton-crest-trail.gpx  # measure
-.build/release/tvr synth testdata/teton-crest-trail.gpx long.tvr --copies 87  # 5,000 km test trail
-swift test
+cp .build/release/tvr /usr/local/bin/     # optional: call it as plain "tvr"
+
+tvr convert trail.gpx                     # writes trail.tvr next to trail.gpx
+tvr convert trail.gpx -o other-name.tvr   # or choose the output file
+tvr convert gpx-folder --out-dir tvr      # every GPX file in a folder, in parallel
+tvr convert trail.tvr --level 2           # back to GPX, with less detail
+tvr inspect trail.tvr                     # check and describe a file
+tvr inspect trail.tvr --json              # the same for scripts
+tvr inspect trail.gpx                     # tracks of a GPX file and what it would become
+tvr bench trail.tvr --gpx trail.gpx       # measure reading speed
+tvr synth testdata/teton-crest-trail.gpx long.tvr --copies 87  # 5,000 km test trail
+tvr help convert                          # all options of a command
 ```
 
-`convert` options: `--precision 5` (grid 10^-5 degrees, about 1 m),
-`--elevation-precision 0` (1 m), `--simplify 1` (meters, 0 keeps every
-point), `--levels 10,40,160,640,2560` (levels of detail in meters),
-`--chunk 1024` (vertices per chunk).
+**convert** turns GPX into `.tvr` and `.tvr` into GPX; the file extension
+decides the direction. It takes any number of files and folders (a folder
+converts every GPX file in it and its sub-folders, `--to gpx` every `.tvr`
+file) and converts several files at the same time (`--jobs`). Each output
+gets the name of its input and goes next to it, or into `--out-dir`, keeping
+sub-folders. Every `.tvr` file is read back and checked against the
+specification before it is written, and one broken file does not stop the
+others. Options for GPX to `.tvr`: `--precision 5` (grid 10^-5 degrees, about
+1 m), `--elevation-precision 0` (1 m), `--simplify 1` (meters, 0 keeps every
+point), `--levels 10,40,160,640,2560` (levels of detail in meters, `none` for
+full detail only), `--chunk 1024` (vertices per chunk). For `.tvr` to GPX:
+`--level N` or `--tolerance METERS`. The older forms
+`tvr convert IN.gpx OUT.tvr` and `tvr togpx IN.tvr OUT.gpx` still work.
+
+**inspect** (also `info`) checks `.tvr` files and shows grid, elevation range,
+extent and point spacing; the network with its junctions (nodes where three or
+more edges meet), open ends and whether everything is connected; every route
+with length, ascent and descent, alternates and the junctions it passes; a
+list of junctions with position and the routes that meet there; the levels of
+detail with vertices and bytes; and the sections. `--all` lists every route
+and junction, `--edges` adds the edges, `--json` prints the same as JSON. For
+a GPX file it lists the tracks and shows what a conversion with default
+settings would give, including junctions and connected pieces, without
+writing a file.
+
+Exit status: 0 when everything worked, 1 when a file failed or is invalid,
+2 when the arguments are wrong.
 
 ## Performance
 
@@ -138,8 +167,8 @@ python3 tools/prototype/test_tvr.py
 
 1. Format specification: draft 0.1 done, open for review
 2. Swift package: read, write, convert from and to GPX: done
-3. Command-line tool: convert, inspect, measure: first version done
-4. macOS editor: view, edit and export trails: next
+3. Command-line tool: batch convert in both directions, inspect with network report and JSON: done
+4. macOS editor: view, edit and export trails: done (apps/TrailEditor)
 
 ## Kurzfassung (Deutsch)
 

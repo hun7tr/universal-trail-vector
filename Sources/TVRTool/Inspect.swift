@@ -13,7 +13,8 @@ enum Inspect {
     file in it and its sub-folders.
 
       --json      machine-readable output: one object per file, an array when
-                  there are several files
+                  there are several files (keys sorted, lengths in km,
+                  heights and distances in m)
       --all       list every route and junction (default: the first 20)
       --edges     also list the edges
 
@@ -54,7 +55,7 @@ enum Inspect {
         }
         if json {
             let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             let single = args.positional.count == 1 && !Path.isDirectory(args.positional[0])
             let data = single ? try encoder.encode(reports[0]) : try encoder.encode(reports)
             console.print(String(decoding: data, as: UTF8.self))
