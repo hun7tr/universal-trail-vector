@@ -60,11 +60,10 @@ public struct TVRReadResult: Sendable {
     public var options: TVRWriteOptions
 }
 
-/// The narrow interface between the editor and the file format. The editor
+/// The narrow interface between the editor and the file format. The app
 /// only talks to this protocol; `TrailCodecs.current` picks the
-/// implementation. Today that is `PrototypeCodec`, a Swift port of the Python
-/// prototype; once the UniversalTrailVector package is ready, an adapter for
-/// it replaces it here without touching the app.
+/// implementation, today `PackageCodec` on top of the UniversalTrailVector
+/// package.
 public protocol TrailCodec: Sendable {
     func readTVR(_ data: Data) throws -> TVRReadResult
     func writeTVR(_ network: TrailNetwork, options: TVRWriteOptions) throws -> Data
@@ -73,7 +72,7 @@ public protocol TrailCodec: Sendable {
 }
 
 public enum TrailCodecs {
-    public static var current: any TrailCodec { PrototypeCodec() }
+    public static var current: any TrailCodec { PackageCodec() }
 }
 
 /// An error with a message for the user.

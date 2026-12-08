@@ -35,10 +35,12 @@ public enum TrailIDs {
 public struct TrailNode: Identifiable, Hashable, Sendable {
     public var id: TrailID
     public var coord: Coordinate
+    public var tags: [String: String]
 
-    public init(id: TrailID, coord: Coordinate) {
+    public init(id: TrailID, coord: Coordinate, tags: [String: String] = [:]) {
         self.id = id
         self.coord = coord
+        self.tags = tags
     }
 }
 

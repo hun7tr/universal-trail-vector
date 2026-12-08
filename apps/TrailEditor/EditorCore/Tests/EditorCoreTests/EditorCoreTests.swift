@@ -12,8 +12,10 @@ final class EditorCoreTests: XCTestCase {
         try Data(contentsOf: Self.repo.appendingPathComponent("testdata").appendingPathComponent(name))
     }
 
+    let codec = TrailCodecs.current
+
     func teton() throws -> TrailNetwork {
-        try PrototypeCodec().importGPX(testdata("teton-crest-trail.gpx"), options: GPXImportOptions())
+        try codec.importGPX(testdata("teton-crest-trail.gpx"), options: GPXImportOptions())
     }
 
     /// Writes a file for the cross-check with the Python prototype in CI.
@@ -24,18 +26,6 @@ final class EditorCoreTests: XCTestCase {
     }
 
     // MARK: Basics
-
-    func testCRCAndVarint() {
-        XCTAssertEqual(CRC32.checksum(Array("123456789".utf8)), 0xCBF4_3926)
-        var w = ByteWriter()
-        for v: Int32 in [0, -1, 1, -2, 300, -300, .max, .min] { w.zigzag(v) }
-        let r = ByteReader(w.bytes)
-        var pos = 0
-        for v: Int32 in [0, -1, 1, -2, 300, -300, .max, .min] {
-            XCTAssertEqual(try r.zigzag(&pos, end: w.count), v)
-        }
-        XCTAssertEqual(pos, w.count)
-    }
 
     func testDistanceMatchesSpecFormula() {
         // one degree of latitude at the equator, close to 110.574 km
@@ -58,18 +48,21 @@ final class EditorCoreTests: XCTestCase {
 
     func testGPXExportRoundTrip() throws {
         let net = try teton()
-        let gpx = try PrototypeCodec().exportGPX(net)
-        let doc = try GPXParser.parse(gpx)
-        XCTAssertEqual(doc.lines.count, 1)
-        XCTAssertEqual(doc.lines[0].points.count, net.points(of: net.routes[0]).count)
-        XCTAssertEqual(doc.attribution, "OpenStreetMap contributors")
+        let gpx = try codec.exportGPX(net)
+        var keepAll = GPXImportOptions()
+        keepAll.simplifyMeters = 0
+        let back = try codec.importGPX(gpx, options: keepAll)
+        // one track per route: the four day stages come back as one line
+        XCTAssertEqual(back.edges.count, 1)
+        XCTAssertEqual(back.edges[0].points.count, net.points(of: net.routes[0]).count)
+        XCTAssertEqual(back.tags["attribution"], "OpenStreetMap contributors")
     }
 
     // MARK: .tvr
 
     func testReadPrototypeFile() throws {
         let data = try testdata("teton-crest-trail.tvr")
-        let res = try PrototypeCodec().readTVR(data)
+        let res = try codec.readTVR(data)
         XCTAssertEqual(res.network.edges.count, 4)
         XCTAssertEqual(res.network.routes.count, 1)
         XCTAssertEqual(res.info.levels.map(\.vertexCount), [2113, 598, 194, 63, 18, 8])
@@ -77,20 +70,21 @@ final class EditorCoreTests: XCTestCase {
         XCTAssertEqual(res.network.problems(), [])
 
         // writing it again with the file's own settings gives the same levels and size
-        let again = try PrototypeCodec().writeTVR(res.network, options: res.options)
-        let res2 = try PrototypeCodec().readTVR(again)
+        let again = try codec.writeTVR(res.network, options: res.options)
+        let res2 = try codec.readTVR(again)
         XCTAssertEqual(res2.info.levels.map(\.vertexCount), [2113, 598, 194, 63, 18, 8])
         XCTAssertEqual(res2.network.edges.map(\.id), res.network.edges.map(\.id))
         XCTAssertEqual(res2.network.edges.map(\.points), res.network.edges.map(\.points))
         XCTAssertEqual(again.count, data.count)
+        XCTAssertEqual(again, data, "rewriting an unchanged file should give the same bytes")
         try export(again, "rewritten.tvr")
     }
 
     func testWriteReadRoundTrip() throws {
         let net = try teton()
-        let data = try PrototypeCodec().writeTVR(net, options: TVRWriteOptions())
+        let data = try codec.writeTVR(net, options: TVRWriteOptions())
         try export(data, "teton-from-gpx.tvr")
-        let res = try PrototypeCodec().readTVR(data)
+        let res = try codec.readTVR(data)
         XCTAssertEqual(res.network.nodes.map(\.id).sorted(), net.nodes.map(\.id).sorted())
         XCTAssertEqual(res.network.edges.map(\.id), net.edges.map(\.id))
         XCTAssertEqual(res.network.routes.map(\.id), net.routes.map(\.id))
@@ -110,7 +104,7 @@ final class EditorCoreTests: XCTestCase {
     func testRejectsDamagedFile() throws {
         var bytes = [UInt8](try testdata("teton-crest-trail.tvr"))
         bytes[bytes.count - 10] ^= 0xFF
-        XCTAssertThrowsError(try PrototypeCodec().readTVR(Data(bytes)))
+        XCTAssertThrowsError(try codec.readTVR(Data(bytes)))
     }
 
     // MARK: Editing
@@ -131,8 +125,8 @@ final class EditorCoreTests: XCTestCase {
         XCTAssertEqual(net.edges.count, 4)
         XCTAssertEqual(net.edge(merged)!.points, e.points)
         XCTAssertEqual(net.problems(), [])
-        let data = try PrototypeCodec().writeTVR(net, options: TVRWriteOptions())
-        XCTAssertNoThrow(try PrototypeCodec().readTVR(data))
+        let data = try codec.writeTVR(net, options: TVRWriteOptions())
+        XCTAssertNoThrow(try codec.readTVR(data))
     }
 
     func testMergeDayStages() throws {
@@ -165,7 +159,7 @@ final class EditorCoreTests: XCTestCase {
         try net.reverseEdge(id)
         XCTAssertEqual(net.problems(), [])
         XCTAssertTrue(net.routes[0].entries[2].reversed)
-        let data = try PrototypeCodec().writeTVR(net, options: TVRWriteOptions())
+        let data = try codec.writeTVR(net, options: TVRWriteOptions())
         try export(data, "teton-reversed.tvr")
     }
 
@@ -216,8 +210,8 @@ final class EditorCoreTests: XCTestCase {
         XCTAssertEqual(net.routes.count, 2)
         try net.setAlternate(net.routes[1].id, of: net.routes[0].id)
         XCTAssertThrowsError(try net.setAlternate(net.routes[0].id, of: net.routes[1].id))
-        let data = try PrototypeCodec().writeTVR(net, options: TVRWriteOptions())
-        let back = try PrototypeCodec().readTVR(data).network
+        let data = try codec.writeTVR(net, options: TVRWriteOptions())
+        let back = try codec.readTVR(data).network
         XCTAssertEqual(back.routes[1].alternateOf, back.routes[0].id)
         try export(data, "teton-with-alternate.tvr")
     }

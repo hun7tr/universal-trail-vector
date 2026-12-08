@@ -1,18 +1,21 @@
 // swift-tools-version: 5.9
 import PackageDescription
 
-// Editing model and file access for the Trail Editor app. Pure Foundation, so
-// it builds and tests on Linux too. The .tvr reading/writing lives behind the
-// `TrailCodec` protocol; today it is a port of the Python prototype, later it
-// will delegate to the UniversalTrailVector Swift package.
+// Editing model for the Trail Editor app: editable network, edit operations,
+// display levels of detail. Reading and writing .tvr and GPX goes through the
+// UniversalTrailVector package at the repository root, behind the
+// `TrailCodec` protocol. Foundation only, so it builds and tests on Linux too.
 let package = Package(
     name: "EditorCore",
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "EditorCore", targets: ["EditorCore"]),
     ],
+    dependencies: [
+        .package(path: "../../.."),
+    ],
     targets: [
-        .target(name: "EditorCore"),
+        .target(name: "EditorCore", dependencies: ["UniversalTrailVector"]),
         .testTarget(name: "EditorCoreTests", dependencies: ["EditorCore"]),
     ]
 )

@@ -7,11 +7,15 @@ on:
     branches: [main]
     paths:
       - "apps/TrailEditor/**"
+      - "Sources/UniversalTrailVector/**"
+      - "Package.swift"
       - "testdata/**"
       - ".github/workflows/editor.yml"
   pull_request:
     paths:
       - "apps/TrailEditor/**"
+      - "Sources/UniversalTrailVector/**"
+      - "Package.swift"
       - "testdata/**"
       - ".github/workflows/editor.yml"
   workflow_dispatch:

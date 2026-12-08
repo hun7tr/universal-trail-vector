@@ -5,9 +5,8 @@ see the whole trail at any zoom with levels of detail, edit vertices, split,
 merge and cut sections, build routes and alternates, and save as `.tvr` or
 export GPX.
 
-Status: first working draft (roadmap step 4). It reads and writes `.tvr`
-through a Swift port of the Python prototype until the `UniversalTrailVector`
-package is ready (see "File access" below).
+Status: first working draft (roadmap step 4). All `.tvr` and GPX reading and
+writing goes through the `UniversalTrailVector` package at the repository root.
 
 ## Build and run
 
@@ -59,21 +58,24 @@ apps/TrailEditor/
     Editing.swift         edit operations that keep the network valid
     LevelOfDetail.swift   display levels (nested Douglas–Peucker, as in the spec)
     TrailCodec.swift      the interface to the file format
-    GPX.swift             GPX import/export
-    Prototype/            .tvr reader/writer, port of tools/prototype/tvr.py
+    PackageCodec.swift    TrailCodec on top of the UniversalTrailVector package
+    GPX.swift             GPX export from the editable model
 ```
 
 ## File access
 
 The app only uses the `TrailCodec` protocol (`EditorCore/TrailCodec.swift`).
-`TrailCodecs.current` returns `PrototypeCodec` today. When the
-`UniversalTrailVector` package is ready, add it as a dependency of
-`EditorCore`, write a small adapter that implements `TrailCodec`, and return
-it from `TrailCodecs.current`. Nothing in the app has to change.
+`TrailCodecs.current` returns `PackageCodec`, which converts between the
+package's file records and the editor's model: reading uses `TVRFile` with
+full validation, writing rebuilds the network in the package's writer with
+the editor's ids (`addNode`/`addEdge`/`addRoute` with `id:`), GPX import uses
+`GPXDocument` and `TrailNetwork.fromGPX`. EditorCore refers to the package by
+path (`../../..`), so Xcode and `swift test` always use the package from the
+same checkout.
 
-Unlike the prototype's converter, the editor never simplifies level 0 when
-saving: saving twice gives the same file. Simplification is an explicit,
-undoable command. Files written by the editor are checked with the Python
+Unlike the GPX converter, the editor never simplifies level 0 when saving:
+saving twice gives the same file. Simplification is an explicit, undoable
+command. Files written by the editor are also checked with the Python
 prototype in CI (`.github/workflows/editor.yml`).
 
 ## Kurzanleitung (Deutsch)
