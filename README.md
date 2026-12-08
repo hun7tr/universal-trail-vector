@@ -110,14 +110,18 @@ plus 9 alternates, 5,100 km of trail in all. As GPX it has 237,510 points and
 16.78 MB; as `.tvr` (default settings, 1 m grid, levels of detail included)
 967.5 KB.
 
-| Task | GitHub Linux runner (x86_64) |
-|---|---:|
-| Open file, check all checksums | 2.2 ms |
-| Open file, skip checksums | 0.06 ms |
-| Decode full detail, 197,076 vertices | 1.4 ms |
-| Decode overview level, 340 vertices | 0.005 ms |
-| "Where am I on the trail?" | 49 µs |
-| For comparison: parse the GPX | 1,157 ms |
+| Task | Apple M1, 8 GB (macOS 27.2) | GitHub Linux runner (x86_64) |
+|---|---:|---:|
+| Open file, check all checksums | 2.5 ms | 2.2 ms |
+| Open file, skip checksums | 0.05 ms | 0.06 ms |
+| Decode full detail, 197,076 vertices | 0.92 ms | 1.4 ms |
+| Decode overview level, 340 vertices | 0.009 ms | 0.005 ms |
+| "Where am I on the trail?" | 27 µs | 49 µs |
+| For comparison: parse the GPX | 752 ms | 1,157 ms |
+
+Mac: Swift 6.4.2 (Xcode 27.2), median of three runs. Nearly all of the
+opening time is the CRC-32 check of the whole file; an app can check a file
+once when it is imported and open it without the check afterwards.
 
 ## Python prototype
 
