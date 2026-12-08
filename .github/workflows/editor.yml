@@ -22,13 +22,13 @@ jobs:
       - uses: actions/checkout@v5
       - run: swift --version
       - name: Test
-        env:
-          EDITORCORE_EXPORT_DIR: ${{ runner.temp }}/editorcore
-        run: swift test --package-path apps/TrailEditor/EditorCore
+        run: EDITORCORE_EXPORT_DIR="$PWD/tvr-export" swift test --package-path apps/TrailEditor/EditorCore
       - name: Cross-check written files with the Python prototype
         run: |
+          export DEBIAN_FRONTEND=noninteractive
           apt-get update -qq && apt-get install -y -qq python3 > /dev/null
-          for f in "${{ runner.temp }}"/editorcore/*.tvr; do
+          ls tvr-export
+          for f in tvr-export/*.tvr; do
             python3 tools/prototype/tvr.py info "$f"
           done
 
