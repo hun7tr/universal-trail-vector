@@ -324,8 +324,8 @@ struct MapCanvas: NSViewRepresentable {
                     return
                 }
             }
-            if let (eid, i) = hitVertex(p, radius: 7) {
-                parent.onSelect(.vertex(edge: eid, index: i))
+            if let hit = hitVertex(p, radius: 7) {
+                parent.onSelect(.vertex(edge: hit.0, index: hit.1))
             } else if let n = hitNode(p, radius: 8) {
                 parent.onSelect(.node(n))
             } else if let e = hitEdge(p, radius: 8) {
@@ -339,7 +339,8 @@ struct MapCanvas: NSViewRepresentable {
 
         func gestureRecognizerShouldBegin(_ g: NSGestureRecognizer) -> Bool {
             guard g === pan, let p = mapPoint(g) else { return true }
-            if let (eid, i) = hitVertex(p, radius: 10), let e = network.edge(eid) {
+            if let hit = hitVertex(p, radius: 10), let e = network.edge(hit.0) {
+                let (eid, i) = hit
                 if i == 0 || i == e.points.count - 1 {
                     drag = .node(i == 0 ? e.start : e.end)
                 } else {
