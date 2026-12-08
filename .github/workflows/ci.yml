@@ -8,6 +8,12 @@ on:
     paths-ignore: ['**.md']
   workflow_dispatch:
 
+# A newer push to the same branch cancels the run still going, so queued
+# macOS jobs (10x minutes on a private repository) do not pile up.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   swift-linux:
     name: Swift (Linux)
