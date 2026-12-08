@@ -117,6 +117,12 @@ enum Inspect {
         return out
     }
 
+    /// "+2,245 m" or "-2,865 m", but "0 m" for no climb.
+    private static func signed(_ meters: Double, _ sign: String) -> String {
+        let m = Int(meters.rounded())
+        return m == 0 ? "0 m" : "\(sign)\(Text.grouped(m)) m"
+    }
+
     private static func more(_ shown: Int, of total: Int, _ what: String) -> [String] {
         total > shown ? ["  ... \(total - shown) more \(what) (show all with --all)"] : []
     }
@@ -172,8 +178,8 @@ enum Inspect {
                 }
                 if route.loop { notes.append("loop") }
                 rows.append(["\(route.index)", route.name.isEmpty ? "(no name)" : route.name, Text.grouped(route.edges),
-                             Text.distance(route.lengthKm * 1000), "+\(Text.grouped(Int(route.ascentM.rounded()))) m",
-                             "-\(Text.grouped(Int(route.descentM.rounded()))) m", Text.grouped(route.junctions),
+                             Text.distance(route.lengthKm * 1000), signed(route.ascentM, "+"), signed(route.descentM, "-"),
+                             Text.grouped(route.junctions),
                              notes.joined(separator: "; ")])
             }
             out += Text.table(rows, [.right, .left, .right, .right, .right, .right, .right, .left])
