@@ -175,6 +175,44 @@ final class WriterTests: XCTestCase {
         XCTAssertLessThanOrEqual(abs(Int64(a.routes[0].lengthMM) - Int64(b.routes[0].lengthMM)), 4)
     }
 
+    func testLargeGPXParses() throws {
+        // Over 10 MB of XML, as for a long trail. XMLParser on Linux rejected this when it
+        // was handed the whole document at once.
+        func fixed5(_ n: Int) -> String {
+            let s = String(n % 100_000)
+            return "\(n / 100_000)." + String(repeating: "0", count: 5 - s.count) + s
+        }
+        let count = 180_000
+        var xml = #"<?xml version="1.0" encoding="UTF-8"?>"# + "\n"
+            + #"<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>Big</name><trkseg>"#
+            + "\n"
+        xml.reserveCapacity(count * 64 + 200)
+        for i in 0 ..< count {
+            xml += #"<trkpt lat=""# + fixed5(4_300_000 + i) + #"" lon="-110.80000"><ele>"#
+                + "\(2000 + i % 500)</ele></trkpt>\n"
+        }
+        xml += "</trkseg></trk></gpx>\n"
+        let data = Data(xml.utf8)
+        XCTAssertGreaterThan(data.count, 10_500_000)
+        let doc = try GPXDocument(data: data)
+        XCTAssertEqual(doc.lines.count, 1)
+        XCTAssertEqual(doc.lines[0].points.count, count)
+        let last = try XCTUnwrap(doc.lines[0].points.last)
+        XCTAssertEqual(last.latitude, 44.79999, accuracy: 1e-9)
+        XCTAssertEqual(last.elevation, Double(2000 + (count - 1) % 500))
+    }
+
+    func testInvalidGPXRejected() {
+        let missingLatitude = #"<gpx version="1.1"><trk><trkseg><trkpt lon="1"/></trkseg></trk></gpx>"#
+        XCTAssertThrowsError(try GPXDocument(data: Data(missingLatitude.utf8))) {
+            XCTAssertEqual($0 as? TVRError, TVRError("GPX point without valid lat/lon"))
+        }
+        let unfinished = #"<gpx version="1.1"><trk><trkseg>"#
+        XCTAssertThrowsError(try GPXDocument(data: Data(unfinished.utf8))) {
+            XCTAssertTrue("\($0)".hasPrefix("GPX is not valid XML"), "\($0)")
+        }
+    }
+
     func testPeerRoutesAndAlternates() throws {
         func line(_ a: (Double, Double, Double), _ b: (Double, Double, Double), bend: Double = 0) -> [TrailNetwork.Point] {
             (0 ... 25).map { i in

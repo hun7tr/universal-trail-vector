@@ -19,12 +19,15 @@ public struct GPXDocument {
     public var lines: [Line]
 
     public init(contentsOf url: URL) throws {
-        try self.init(data: Data(contentsOf: url))
+        try self.init(data: Data(contentsOf: url, options: .mappedIfSafe))
     }
 
     public init(data: Data) throws {
         let delegate = GPXParserDelegate()
-        let parser = XMLParser(data: data)
+        // Feed the parser through a stream, which hands the XML over in small pieces.
+        // XMLParser(data:) passes everything at once, and libxml2 (behind XMLParser on
+        // Linux) rejects a single piece over 10 MB. A GPX file of a long trail is larger.
+        let parser = XMLParser(stream: InputStream(data: data))
         parser.delegate = delegate
         let ok = parser.parse()
         if let error = delegate.error { throw error }
