@@ -1,0 +1,58 @@
+name: Trail Editor
+
+# One run per pull-request commit and per push to main. macOS minutes count
+# ten times on a private repository, so branch pushes without a PR do not run.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/TrailEditor/**"
+      - "Sources/UniversalTrailVector/**"
+      - "Package.swift"
+      - "testdata/**"
+      - ".github/workflows/editor.yml"
+  pull_request:
+    paths:
+      - "apps/TrailEditor/**"
+      - "Sources/UniversalTrailVector/**"
+      - "Package.swift"
+      - "testdata/**"
+      - ".github/workflows/editor.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: trail-editor-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-linux:
+    name: EditorCore tests (Linux)
+    runs-on: ubuntu-latest
+    container: swift:latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: swift --version
+      - name: Test
+        run: EDITORCORE_EXPORT_DIR="$PWD/tvr-export" swift test --package-path apps/TrailEditor/EditorCore
+      - name: Cross-check written files with the Python prototype
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq && apt-get install -y -qq python3 > /dev/null
+          ls tvr-export
+          for f in tvr-export/*.tvr; do
+            python3 tools/prototype/tvr.py info "$f"
+          done
+
+  app-macos:
+    name: Build app (macOS)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - run: xcodebuild -version
+      - name: Test EditorCore
+        run: swift test --package-path apps/TrailEditor/EditorCore
+      - name: Build TrailEditor.app
+        run: |
+          xcodebuild -project apps/TrailEditor/TrailEditor.xcodeproj \
+            -scheme TrailEditor -configuration Debug -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO build
