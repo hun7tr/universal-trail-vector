@@ -11,7 +11,6 @@ Usage:
   tvr.py togpx FILE.tvr OUT.gpx [--level 0]
 """
 import argparse
-import hashlib
 import math
 import struct
 import sys
@@ -53,24 +52,38 @@ WGS84_F = 1 / 298.257223563
 WGS84_E2 = WGS84_F * (2 - WGS84_F)
 
 
+def rnd(x):
+    """Round half up. Used everywhere so that other implementations can match bytes."""
+    return math.floor(x + 0.5)
+
+
+def norm(dx, dy, dz=0.0):
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+
+
 def segment_distance(lon1, lat1, lon2, lat2):
     """Normative segment distance in meters; inputs in degrees."""
     p1, p2 = math.radians(lat1), math.radians(lat2)
     dl = math.radians(lon2 - lon1)
-    dl = (dl + math.pi) % (2 * math.pi) - math.pi
+    if dl >= math.pi:
+        dl -= 2 * math.pi
+    elif dl < -math.pi:
+        dl += 2 * math.pi
     pm = (p1 + p2) / 2
-    w = 1 - WGS84_E2 * math.sin(pm) ** 2
-    m = WGS84_A * (1 - WGS84_E2) / w ** 1.5
+    s = math.sin(pm)
+    w = 1 - WGS84_E2 * s * s
+    m = WGS84_A * (1 - WGS84_E2) / (w * math.sqrt(w))
     n = WGS84_A / math.sqrt(w)
-    return math.hypot((p2 - p1) * m, dl * n * math.cos(pm))
+    return norm((p2 - p1) * m, dl * n * math.cos(pm))
 
 
 def ecef(lon, lat, h=0.0):
     p, l = math.radians(lat), math.radians(lon)
-    n = WGS84_A / math.sqrt(1 - WGS84_E2 * math.sin(p) ** 2)
-    return ((n + h) * math.cos(p) * math.cos(l),
-            (n + h) * math.cos(p) * math.sin(l),
-            (n * (1 - WGS84_E2) + h) * math.sin(p))
+    sp, cp = math.sin(p), math.cos(p)
+    n = WGS84_A / math.sqrt(1 - WGS84_E2 * sp * sp)
+    return ((n + h) * cp * math.cos(l),
+            (n + h) * cp * math.sin(l),
+            (n * (1 - WGS84_E2) + h) * sp)
 
 
 def point_segment_3d(p, a, b):
@@ -78,7 +91,7 @@ def point_segment_3d(p, a, b):
     dx, dy, dz = b[0] - ax, b[1] - ay, b[2] - az
     l2 = dx * dx + dy * dy + dz * dz
     t = 0.0 if l2 == 0 else max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy + (p[2] - az) * dz) / l2))
-    return math.dist(p, (ax + t * dx, ay + t * dy, az + t * dz)), t
+    return norm(p[0] - (ax + t * dx), p[1] - (ay + t * dy), p[2] - (az + t * dz)), t
 
 
 def dp_importance(pts, max_chord=None):
@@ -102,7 +115,8 @@ def dp_importance(pts, max_chord=None):
             d, _ = point_segment_3d(pts[k], pts[i], pts[j])
             if d > best:
                 best, bk = d, k
-        if max_chord is not None and math.dist(pts[i], pts[j]) > max_chord:
+        a, b = pts[i], pts[j]
+        if max_chord is not None and norm(b[0] - a[0], b[1] - a[1], b[2] - a[2]) > max_chord:
             best = math.inf
         e = min(best, cap)
         imp[bk] = e
@@ -143,13 +157,23 @@ def get_varint(buf, pos):
 # --------------------------------------------------------------------------
 # Writer
 # --------------------------------------------------------------------------
+M64 = 0xFFFFFFFFFFFFFFFF
+
+
 def stable_id(*parts, taken):
-    h = hashlib.blake2b(digest_size=8)
+    """Deterministic 64-bit id: FNV-1a over the parts, then the SplitMix64 finalizer."""
+    h = 0xCBF29CE484222325
     for p in parts:
-        h.update(p if isinstance(p, bytes) else str(p).encode())
-    v = int.from_bytes(h.digest(), "little")
+        for byte in (p if isinstance(p, bytes) else str(p).encode()):
+            h = ((h ^ byte) * 0x100000001B3) & M64
+    h ^= h >> 30
+    h = (h * 0xBF58476D1CE4E5B9) & M64
+    h ^= h >> 27
+    h = (h * 0x94D049BB133111EB) & M64
+    h ^= h >> 31
+    v = h
     while v == 0 or v in taken:
-        v = (v * 6364136223846793005 + 1442695040888963407) & 0xFFFFFFFFFFFFFFFF
+        v = (v * 6364136223846793005 + 1442695040888963407) & M64
     taken.add(v)
     return v
 
@@ -179,9 +203,9 @@ class Network:
         return x
 
     def quantize(self, lon, lat, ele):
-        x = self.wrap(math.floor(lon * self.cs + 0.5))
-        y = math.floor(lat * self.cs + 0.5)
-        z = math.floor(ele * self.zs + 0.5) if (self.has_z and ele is not None) else 0
+        x = self.wrap(rnd(lon * self.cs))
+        y = rnd(lat * self.cs)
+        z = rnd(ele * self.zs) if (self.has_z and ele is not None) else 0
         return (x, y, z)
 
     def deg(self, v):
@@ -217,8 +241,8 @@ class Network:
                 dxw = self.wrap(b[0] - a[0])
                 for i in range(1, k):
                     t = i / k
-                    v = (self.wrap(a[0] + round(dxw * t)), a[1] + round((b[1] - a[1]) * t),
-                         a[2] + round((b[2] - a[2]) * t))
+                    v = (self.wrap(a[0] + rnd(dxw * t)), a[1] + rnd((b[1] - a[1]) * t),
+                         a[2] + rnd((b[2] - a[2]) * t))
                     if v[:2] != dense[-1][:2]:
                         dense.append(v)
             if b[:2] != dense[-1][:2]:
@@ -286,7 +310,7 @@ class Network:
                 elif ref - z >= ascent_threshold_m:
                     down += ref - z
                     ref = z
-            return round(up * 10), round(down * 10)
+            return rnd(up * 10), rnd(down * 10)
 
         def bbox(vs):
             xs = [v[0] for v in vs]
@@ -321,7 +345,7 @@ class Network:
                             put_varint(out, zigzag(b[2] - a[2]))
                     anchor = vs[0]
                     chunk_recs[li].append(dict(edge=ei, first=start, count=len(vs), anchor=anchor,
-                                               start_mm=round(cum[ei][idx[start]] * 1000),
+                                               start_mm=rnd(cum[ei][idx[start]] * 1000),
                                                bbox=bbox(vs), payload=bytes(out)))
                     if end == n - 1:
                         break
@@ -337,7 +361,7 @@ class Network:
         edge_tab = b""
         for ei, e in enumerate(self.edges):
             edge_tab += EDGE.pack(edge_ids[ei], e["start"], e["end"], sidx(e["name"]), 0,
-                                  round(cum[ei][-1] * 1000), edge_ad[ei][0], edge_ad[ei][1],
+                                  rnd(cum[ei][-1] * 1000), edge_ad[ei][0], edge_ad[ei][1],
                                   len(e["pts"]), 0, *bbox(e["pts"]))
         rtel = []
         rout_tab = b""
@@ -346,7 +370,7 @@ class Network:
             length = up = down = 0
             for ei, rev in r["entries"]:
                 rtel.append((ei << 1) | (1 if rev else 0))
-                length += round(cum[ei][-1] * 1000)
+                length += rnd(cum[ei][-1] * 1000)
                 a, d = edge_ad[ei]
                 up, down = (up + d, down + a) if rev else (up + a, down + d)
             rid = stable_id(b"route", r["name"].encode(),
@@ -360,7 +384,7 @@ class Network:
         chnk_tab = b""
         nchunks = 0
         for li, tol in enumerate(level_tols):
-            levl_tab += LEVL.pack(round(tol * 1000), nchunks, len(chunk_recs[li]), 0)
+            levl_tab += LEVL.pack(rnd(tol * 1000), nchunks, len(chunk_recs[li]), 0)
             for c in chunk_recs[li]:
                 chnk_tab += CHNK.pack(c["offset"], len(c["payload"]), c["edge"], c["first"], c["count"],
                                       c["anchor"][0], c["anchor"][1], c["anchor"][2], 0, c["start_mm"],
@@ -714,7 +738,7 @@ class Tvr:
                     self.warnings.append(f"edge {ei}: level-0 segment of {d:.0f} m (> 1 km)")
                 c.append(c[-1] + d)
             cum0.append(c)
-            if abs(round(c[-1] * 1000) - e[5]) > 1:
+            if abs(rnd(c[-1] * 1000) - e[5]) > 1:
                 raise TvrError(f"edge {ei}: length_mm {e[5]} != {c[-1] * 1000:.0f}")
             bb = (min(v[0] for v in vs), min(v[1] for v in vs), max(v[0] for v in vs), max(v[1] for v in vs))
             if tuple(e[10:14]) != bb:
@@ -740,7 +764,7 @@ class Tvr:
             for ci in range(lv[1], lv[1] + lv[2]):
                 c = self.chunks[ci]
                 i0 = maps[li][c[2]][c[3]]
-                if abs(round(cum0[c[2]][i0] * 1000) - c[9]) > 1:
+                if abs(rnd(cum0[c[2]][i0] * 1000) - c[9]) > 1:
                     raise TvrError(f"chunk {ci}: start_mm {c[9]} != {cum0[c[2]][i0] * 1000:.0f}")
         # routes
         for ri, r in enumerate(self.routes):

@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  # Changes to documentation alone (README, SPEC) need no build.
+  push:
+    paths-ignore: ['**.md']
+  pull_request:
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+# A newer push to the same branch cancels the run still going, so queued
+# macOS jobs (10x minutes on a private repository) do not pile up.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  swift-linux:
+    name: Swift (Linux)
+    runs-on: ubuntu-latest
+    container: swift:latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: swift --version
+      - run: swift build
+      - run: swift test
+      - name: Benchmark with a synthetic 5,000 km trail
+        run: |
+          swift build -c release
+          .build/release/tvr info testdata/teton-crest-trail.tvr
+          .build/release/tvr synth testdata/teton-crest-trail.gpx /tmp/long.tvr --copies 87 --gpx-out /tmp/long.gpx
+          .build/release/tvr info /tmp/long.tvr
+          .build/release/tvr bench /tmp/long.tvr --gpx /tmp/long.gpx
+          .build/release/tvr bench testdata/teton-crest-trail.tvr --gpx testdata/teton-crest-trail.gpx
+
+  # macOS runners count 10x against the free Actions minutes of private
+  # repositories, so this job runs only on main and when started by hand.
+  swift-macos:
+    name: Swift (macOS, Apple Silicon)
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: swift --version
+      - run: swift test
+      - name: Benchmark with a synthetic 5,000 km trail
+        run: |
+          swift build -c release
+          .build/release/tvr synth testdata/teton-crest-trail.gpx /tmp/long.tvr --copies 87 --gpx-out /tmp/long.gpx
+          .build/release/tvr info /tmp/long.tvr
+          .build/release/tvr bench /tmp/long.tvr --gpx /tmp/long.gpx
+
+  prototype:
+    name: Python prototype
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 tools/prototype/test_tvr.py
