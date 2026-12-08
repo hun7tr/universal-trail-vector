@@ -20,35 +20,102 @@ iOS and macOS, open source and community driven.
 ## Documents
 
 - [SPEC.md](SPEC.md): the format specification.
-- [tools/prototype](tools/prototype): a Python prototype (converter, validator,
-  GPX export) used to check the specification. Not the reference
-  implementation; that will be a Swift package.
+- [Sources/UniversalTrailVector](Sources/UniversalTrailVector): the reference
+  implementation, a Swift package for iOS, macOS and Linux (read, write,
+  validate, convert from and to GPX, "where am I on the trail").
+- [Sources/tvr](Sources/tvr): the `tvr` command-line tool.
+- [tools/prototype](tools/prototype): a Python prototype used to check the
+  specification. It writes byte-for-byte the same files as the Swift package.
 - [testdata](testdata): test track and converted file.
 
-## Prototype
+## Swift package
+
+Requires Swift 5.9 or newer (macOS 13, iOS 16, or Linux). No dependencies.
+
+```swift
+// Package.swift
+.package(url: "https://github.com/hun7tr/universal-trail-vector.git", branch: "main")
+```
+
+```swift
+import UniversalTrailVector
+
+// GPX to .tvr
+let gpx = try GPXDocument(contentsOf: URL(fileURLWithPath: "trail.gpx"))
+let (network, warnings) = TrailNetwork.fromGPX(gpx)
+try network.write(to: URL(fileURLWithPath: "trail.tvr"))
+
+// Open a file (memory-mapped, tables checked) and draw the whole trail
+// at a level whose deviation is at most the size of one screen point
+let file = try TVRFile(contentsOf: URL(fileURLWithPath: "trail.tvr"))
+let level = file.level(forTolerance: metersPerScreenPoint)
+for edge in file.edges.indices {
+    let line = try file.vertices(edge: edge, level: level).map(file.degrees)
+}
+
+// Full detail only around the user
+let nearby = file.box(longitude: lon, latitude: lat, radius: 5_000)
+for chunk in file.chunkIndices(level: 0, intersecting: nearby) {
+    let points = try file.decodeChunk(chunk)
+}
+
+// Where am I on the trail? Edge, meters along it, meters off the trail
+if let here = try file.nearestPosition(longitude: lon, latitude: lat) {
+    let kilometer = file.routeDistances(route: 0, to: here).first.map { $0 / 1000 }
+}
+```
+
+## Command-line tool
+
+```sh
+swift build -c release
+.build/release/tvr convert testdata/teton-crest-trail.gpx out.tvr   # GPX to .tvr
+.build/release/tvr info out.tvr                                      # validate and describe
+.build/release/tvr togpx out.tvr out.gpx --level 0                   # .tvr to GPX
+.build/release/tvr bench out.tvr --gpx testdata/teton-crest-trail.gpx  # measure
+.build/release/tvr synth testdata/teton-crest-trail.gpx long.tvr --copies 87  # 5,000 km test trail
+swift test
+```
+
+`convert` options: `--precision 5` (grid 10^-5 degrees, about 1 m),
+`--elevation-precision 0` (1 m), `--simplify 1` (meters, 0 keeps every
+point), `--levels 10,40,160,640,2560` (levels of detail in meters),
+`--chunk 1024` (vertices per chunk).
+
+## Performance
+
+Measured in CI with `tvr bench` (release build) on a synthetic long-distance
+trail: 87 shifted copies of the Teton test track chained into a 4,619 km route,
+plus 9 alternates, 5,100 km of trail in all. As GPX it has 237,510 points and
+16.78 MB; as `.tvr` (default settings, 1 m grid, levels of detail included)
+967.5 KB.
+
+| Task | GitHub Linux runner (x86_64) |
+|---|---:|
+| Open file, check all checksums | 2.2 ms |
+| Open file, skip checksums | 0.06 ms |
+| Decode full detail, 197,076 vertices | 1.4 ms |
+| Decode overview level, 340 vertices | 0.005 ms |
+| "Where am I on the trail?" | 49 µs |
+| For comparison: parse the GPX | 1,157 ms |
+
+## Python prototype
 
 Requires Python 3.9 or newer, no dependencies.
 
 ```sh
-# GPX to .tvr
 python3 tools/prototype/tvr.py convert testdata/teton-crest-trail.gpx out.tvr
-
-# validate and describe a file, optionally measure deviation from the source
 python3 tools/prototype/tvr.py info out.tvr --compare testdata/teton-crest-trail.gpx
-
-# .tvr back to GPX (level 0 = full detail)
 python3 tools/prototype/tvr.py togpx out.tvr out.gpx --level 0
-
-# tests
 python3 tools/prototype/test_tvr.py
 ```
 
 ## Roadmap
 
-1. Format specification (this draft)
-2. Swift package: read, write, convert from GPX
-3. Command-line tool: convert and inspect
-4. macOS editor: view, edit and export trails
+1. Format specification: draft 0.1 done, open for review
+2. Swift package: read, write, convert from and to GPX: done
+3. Command-line tool: convert, inspect, measure: first version done
+4. macOS editor: view, edit and export trails: next
 
 ## Kurzfassung (Deutsch)
 
@@ -57,7 +124,8 @@ Tageswanderung bis zum 5.000 km langen Fernwanderweg mit Abzweigungen und
 Alternativrouten. Die Geometrie wird als ganzzahlige Vektoren mit Ankerpunkten
 gespeichert, in Abschnitte geteilt und in mehreren Detailstufen abgelegt, damit
 eine App den ganzen Trail auf einmal zeigen und nur die Umgebung in voller
-Auflösung laden kann.
+Auflösung laden kann. Die Referenzimplementierung ist ein Swift-Paket für iOS,
+macOS und Linux mit GPX-Konverter und dem Kommandozeilen-Tool `tvr`.
 
 ## License
 

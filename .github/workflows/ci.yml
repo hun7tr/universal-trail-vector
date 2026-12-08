@@ -1,8 +1,11 @@
 name: CI
 
 on:
+  # Changes to documentation alone (README, SPEC) need no build.
   push:
+    paths-ignore: ['**.md']
   pull_request:
+    paths-ignore: ['**.md']
   workflow_dispatch:
 
 jobs:
