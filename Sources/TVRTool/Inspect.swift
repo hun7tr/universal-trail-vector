@@ -7,8 +7,8 @@ enum Inspect {
     tvr inspect FILE... [options]
 
     Checks .tvr files against the specification and describes them: size,
-    grid, network (nodes, edges, routes, junctions), levels of detail and
-    sections. For a GPX file it lists the tracks and shows what a conversion
+    grid, network (nodes, edges, routes, junctions), levels of detail, map
+    layers and their sources, and sections. For a GPX file it lists the tracks and shows what a conversion
     with default settings would give. A folder inspects every .tvr and GPX
     file in it and its sub-folders.
 
@@ -102,6 +102,22 @@ enum Inspect {
             report.error = "\(error)"
         }
         report.tvr = Reports.tvr(file, geometry: geometry)
+        if file.map != nil {
+            var layers: [TVRFile.MapLayerSummary]?
+            do {
+                layers = try file.validateMap()
+            } catch {
+                if report.valid {
+                    report.valid = false
+                    report.error = "map: \(error)"
+                }
+            }
+            report.tvr?.map = MapReports.report(file, layers)
+        }
+        if report.valid, let w = file.warnings.first(where: { $0.hasPrefix("map ignored") }) {
+            report.valid = false // a writer must not write a broken map (SPEC.md 7, rule 9)
+            report.error = w
+        }
         report.warnings = file.warnings
         return report
     }
@@ -238,6 +254,8 @@ enum Inspect {
             }
             out += Text.table(rows, [.right, .right, .right, .right, .right, .right, .right])
         }
+
+        if let m = t.map { out += MapReports.render(m, totalBytes: r.bytes) }
 
         out.append("")
         out.append("Sections")

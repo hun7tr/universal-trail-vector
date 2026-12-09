@@ -42,7 +42,7 @@ for _s, _n in ((HEADER, 64), (SECTION, 32), (NODE, 24), (EDGE, 64), (ROUT, 48),
 RECORDS = {b"NODE": NODE, b"EDGE": EDGE, b"ROUT": ROUT, b"RTEL": RTEL,
            b"LEVL": LEVL, b"CHNK": CHNK, b"TAGS": TAGS}
 REQUIRED = [b"STRS", b"NODE", b"EDGE", b"ROUT", b"RTEL", b"LEVL", b"CHNK", b"GEOM"]
-# Map layers (SPEC.md 1.6): not critical, decoded by tvrmap.py
+# Map layers (SPEC.md 1.7): not critical, decoded by tvrmap.py
 MAP_SECTIONS = {b"SRCS", b"MLAY", b"MCLS", b"MTIL", b"MDAT"}
 NONCRITICAL = {b"TAGS"} | MAP_SECTIONS
 FLAG_ELEVATION = 1

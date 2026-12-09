@@ -111,7 +111,7 @@ enum CRC32 {
     var result: UInt32 = 0
     var shift: UInt32 = 0
     for i in 0 ..< 5 {
-        guard pos < end else { throw TVRError("chunk payload ends inside a varint") }
+        guard pos < end else { throw TVRError("payload ends inside a varint") }
         let b = buf[pos]
         pos += 1
         if i == 4 && b > 0x0F { throw TVRError("varint longer than 32 bits") }

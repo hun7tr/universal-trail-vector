@@ -22,6 +22,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: swift --version
+      - name: zlib headers (map tiles)
+        run: test -f /usr/include/zlib.h || (apt-get update -qq && apt-get install -y -qq zlib1g-dev)
       - run: swift build
       - run: swift test
       - name: Command-line tool
@@ -36,6 +38,11 @@ jobs:
           .build/release/tvr convert /tmp/batch/out --to gpx --level 2
           .build/release/tvr inspect /tmp/batch/out --json > /tmp/batch/report.json
           head -c 600 /tmp/batch/report.json
+      - name: Map layers, compared with the prototype's file
+        run: |
+          .build/release/tvr map testdata/teton-crest-trail.tvr testdata/map-sample/manifest.json -o /tmp/string-lake.tvr
+          cmp /tmp/string-lake.tvr testdata/map-sample/string-lake.tvr
+          .build/release/tvr inspect testdata/teton-crest-trail-map.tvr
       - name: Benchmark with a synthetic 5,000 km trail
         run: |
           .build/release/tvr synth testdata/teton-crest-trail.gpx /tmp/long.tvr --copies 87 --gpx-out /tmp/long.gpx

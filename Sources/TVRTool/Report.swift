@@ -182,6 +182,8 @@ struct TVRReport: Codable {
     var edges: [Edge]
     var levels: [Level]
     var sections: [Section]
+    /// Map layers (SPEC.md 1.7), if the file has any.
+    var map: MapReport? = nil
 }
 
 struct GPXReport: Codable {

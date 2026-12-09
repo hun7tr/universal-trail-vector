@@ -1,4 +1,4 @@
-"""Map layers for the .tvr prototype (SPEC.md 1.6, 4.10 to 4.14, 5.3, 5.4, Appendix A).
+"""Map layers for the .tvr prototype (SPEC.md 1.7, 4.10 to 4.14, 5.3, 5.4, Appendix A).
 
 Non-normative, pure Python standard library like tvr.py. `MapBuilder` collects
 sources and layers and turns them into the sections SRCS, MLAY, MCLS, MTIL and

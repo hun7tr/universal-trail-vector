@@ -1,13 +1,15 @@
 import Foundation
 import XCTest
 @testable import TVRTool
-import UniversalTrailVector
+@testable import UniversalTrailVector
 
 private let testData = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     .appendingPathComponent("testdata")
 private let tetonGPX = testData.appendingPathComponent("teton-crest-trail.gpx")
 private let tetonTVR = testData.appendingPathComponent("teton-crest-trail.tvr")
+private let tetonMapTVR = testData.appendingPathComponent("teton-crest-trail-map.tvr")
+private let mapSample = testData.appendingPathComponent("map-sample")
 private let prototypeGenerator = "Universal Trail Vector prototype (tools/prototype/tvr.py)"
 
 /// Collects what the tool prints.
@@ -395,5 +397,64 @@ final class ToolTests: XCTestCase {
         let reports = try JSONDecoder().decode([FileReport].self, from: Data(json.output.out.utf8))
         XCTAssertEqual(reports.map(\.valid), [false, true])
         XCTAssertNotNil(reports[0].error)
+    }
+
+    // MARK: Map layers
+
+    func testMapCommandWritesWhatThePrototypeWrites() throws {
+        let out = try path("maps/string-lake.tvr")
+        let r = tvr("map", tetonTVR.path, mapSample.appendingPathComponent("manifest.json").path, "-o", out)
+        XCTAssertEqual(r.status, 0, r.output.err)
+        XCTAssertTrue(r.output.out.contains("7 layers"), r.output.out)
+        let written = try Data(contentsOf: URL(fileURLWithPath: out))
+        let expected = try Data(contentsOf: mapSample.appendingPathComponent("string-lake.tvr"))
+        let reference = try TVRFile(data: expected)
+        if let map = reference.map, let i = map.tiles.firstIndex(where: { $0.compression == MapFormat.compressionZlib }) {
+            let t = map.tiles[i], start = map.dataRange.lowerBound + t.dataOffset
+            if Zlib.compress(try reference.mapTilePayload(i)) == Array(expected[start ..< start + t.dataLength]) {
+                XCTAssert(written == expected, "tvr map does not write the prototype's bytes")
+            } else { // another zlib: same tiles, other streams
+                let f = try TVRFile(data: written)
+                XCTAssertEqual(f.map?.tiles.count, map.tiles.count)
+                for k in map.tiles.indices { XCTAssertEqual(try f.mapTilePayload(k), try reference.mapTilePayload(k)) }
+            }
+        }
+
+        // The older form with the output as third argument, and replacing a map.
+        let again = try path("maps/again.tvr")
+        XCTAssertEqual(tvr("map", out, mapSample.appendingPathComponent("manifest.json").path, again).status, 0)
+        XCTAssertEqual(try TVRFile(contentsOf: URL(fileURLWithPath: again)).map?.layers.count, 7)
+
+        XCTAssertEqual(tvr("map", tetonTVR.path, mapSample.appendingPathComponent("manifest.json").path).status, 2)
+        XCTAssertEqual(tvr("map", tetonTVR.path).status, 2)
+        let missing = tvr("map", tetonTVR.path, try path("nothing.json"), "-o", try path("x.tvr"))
+        XCTAssertEqual(missing.status, 1)
+        XCTAssertFalse(exists("x.tvr"))
+    }
+
+    func testInspectShowsMapLayersAndSources() throws {
+        let r = tvr("inspect", tetonMapTVR.path)
+        XCTAssertEqual(r.status, 0, r.output.err + r.output.out)
+        for expected in ["Map: 8 layers", "Elevation", "Land cover", "Fire perimeters", "1,245,459 cells",
+                         "Map sources", "© OpenStreetMap contributors", "MDAT"] {
+            XCTAssertTrue(r.output.out.contains(expected), "missing \(expected) in\n\(r.output.out)")
+        }
+        let json = tvr("inspect", tetonMapTVR.path, "--json")
+        let report = try JSONDecoder().decode(FileReport.self, from: Data(json.output.out.utf8))
+        XCTAssertTrue(report.valid)
+        XCTAssertEqual(report.warnings, [])
+        let map = try XCTUnwrap(report.tvr?.map)
+        XCTAssertEqual(map.sources.count, 5)
+        XCTAssertEqual(map.layers.map(\.kind), ["elevation", "classes", "areas", "areas", "lines", "lines", "lines",
+                                                "points"])
+        XCTAssertEqual(map.layers[0].perLevel, [1_245_459, 79104, 5254])
+        XCTAssertEqual(map.layers[0].stepM, 1)
+        XCTAssertEqual(map.layers[1].classes.count, 37)
+        XCTAssertEqual(map.layers[6].tolerancesM, [1, 10]) // paths
+        XCTAssertEqual(map.layers.reduce(0) { $0 + $1.bytes }, 533_832)
+
+        // Without a map there is no map entry.
+        let plain = tvr("inspect", tetonTVR.path, "--json")
+        XCTAssertNil(try JSONDecoder().decode(FileReport.self, from: Data(plain.output.out.utf8)).tvr?.map)
     }
 }

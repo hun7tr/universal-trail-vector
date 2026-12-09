@@ -10,6 +10,7 @@ public enum TVRTool {
 
       tvr convert INPUT... [options]   GPX to .tvr or .tvr to GPX, one file or many
       tvr inspect FILE... [--json]     check .tvr or GPX files and describe them
+      tvr map FILE.tvr MANIFEST.json   add map layers: elevation, forest, water, ...
       tvr bench FILE.tvr               measure reading speed
       tvr synth IN.gpx OUT.tvr         build a long synthetic test trail
       tvr help COMMAND                 options of a command
@@ -21,11 +22,12 @@ public enum TVRTool {
       tvr convert trail.tvr --level 2         writes trail.gpx with less detail
       tvr inspect trail.tvr                   routes, junctions, levels, sizes
       tvr inspect trail.tvr --json            the same for scripts
+      tvr map trail.tvr map.json -o out.tvr   adds the map that map.json describes
     """
 
     static let helps: [String: String] = [
         "convert": Convert.help, "togpx": Convert.help,
-        "inspect": Inspect.help, "info": Inspect.help,
+        "inspect": Inspect.help, "info": Inspect.help, "map": MapCommand.help,
         "bench": Bench.help, "synth": Bench.synthHelp,
     ]
 
@@ -68,6 +70,7 @@ public enum TVRTool {
             switch command {
             case "convert", "togpx": return try Convert.run(rest, console)
             case "inspect", "info": return try Inspect.run(rest, console)
+            case "map": return try MapCommand.run(rest, console)
             case "bench": return try Bench.bench(rest, console)
             case "synth": return try Bench.synth(rest, console)
             default: return 2
