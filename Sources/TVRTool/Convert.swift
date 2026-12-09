@@ -28,6 +28,12 @@ enum Convert {
                            elevation in steps of 10^-0 m = 1 m (0 to 2)
       --simplify 1         leave out points that lie within 1 m of the line
                            (0 keeps every point)
+      --snap 10            join tracks that touch: a track end within 10 m of
+                           another track (or of a distant part of its own
+                           track) is moved onto it, and that track is split
+                           there, so side trails and alternates get junctions.
+                           0 joins only track ends on exactly the same point.
+                           Tracks that only cross are not joined.
       --levels 10,40,160,640,2560
                            levels of detail: how far each may deviate from full
                            detail, in meters ("none": full detail only)
@@ -43,6 +49,9 @@ enum Convert {
     file is read back and checked against the specification before it is
     written. Exit status: 0 when every file was converted, 1 otherwise.
     """
+
+    /// Track ends this close to another track are joined to it (`--snap`).
+    static let defaultSnapMeters = 10.0
 
     enum Direction: String {
         case toTVR = "tvr", toGPX = "gpx"
@@ -68,6 +77,8 @@ enum Convert {
             gpx.elevationPrecision = try args.int("elevation-precision", default: 0, in: 0 ... 2)
             gpx.simplifyMeters = try args.double("simplify", default: 1)
             gpx.write.simplifyMeters = gpx.simplifyMeters
+            gpx.snapMeters = try args.double("snap", default: Convert.defaultSnapMeters)
+            guard gpx.snapMeters <= 1000 else { throw UsageError("--snap must be at most 1000 meters") }
             if let text = args.string("levels") {
                 let parts = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
                 if parts.isEmpty || parts == ["none"] {
@@ -94,8 +105,8 @@ enum Convert {
     static func run(_ argv: [String], _ console: Console) throws -> Int32 {
         let args = try Arguments(
             argv,
-            values: ["output", "out-dir", "to", "jobs", "precision", "elevation-precision", "simplify", "levels",
-                     "chunk", "generator", "level", "tolerance"],
+            values: ["output", "out-dir", "to", "jobs", "precision", "elevation-precision", "simplify", "snap",
+                     "levels", "chunk", "generator", "level", "tolerance"],
             flags: ["quiet"],
             aliases: ["o": "output", "j": "jobs", "q": "quiet"]
         )
@@ -270,6 +281,7 @@ enum Convert {
         try write(data, to: job.output)
         let points = gpx.lines.reduce(0) { $0 + $1.points.count }
         let meters = Double(file.edges.reduce(UInt64(0)) { $0 + $1.lengthMM }) / 1000
+        let junctions = NetworkAnalysis(file).junctions.count
         outcome.inputBytes = source.count
         outcome.outputBytes = data.count
         outcome.warnings = warnings + file.warnings
@@ -277,6 +289,7 @@ enum Convert {
             + "(\(Text.percent(Double(data.count), of: Double(source.count)))), "
             + "\(Text.plural(points, "point")) → \(Text.plural(file.summary(level: 0).vertices, "vertex", "vertices")), "
             + "\(Text.distance(meters)), \(Text.plural(file.edges.count, "edge")), \(Text.plural(file.routes.count, "route"))"
+            + (junctions > 0 ? ", \(Text.plural(junctions, "junction"))" : "")
     }
 
     private static func tvrToGPX(_ job: Job, _ settings: Settings, _ outcome: inout Outcome) throws {

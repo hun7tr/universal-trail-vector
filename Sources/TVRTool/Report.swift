@@ -184,6 +184,8 @@ struct GPXReport: Codable {
 
     /// What `tvr convert` with default settings makes of the file.
     struct Conversion: Codable {
+        /// Track ends this close to another track were joined to it.
+        var snapMeters: Double
         var bytes: Int
         var shareOfGPX: Double
         var nodes: Int
@@ -407,7 +409,7 @@ enum Reports {
         )
     }
 
-    static func gpx(_ doc: GPXDocument, bytes: Int, path: String) -> GPXReport {
+    static func gpx(_ doc: GPXDocument, bytes: Int, path: String, snapMeters: Double) -> GPXReport {
         var lines: [GPXReport.Line] = []
         var segments: [Double] = []
         var west = Double.infinity, south = Double.infinity, east = -Double.infinity, north = -Double.infinity
@@ -437,11 +439,13 @@ enum Reports {
             spacing: Spacing(segments)
         )
         do {
-            let (net, warnings) = try TrailNetwork.fromGPX(doc.namedAfterFile(path))
+            var options = GPXConversionOptions()
+            options.snapMeters = snapMeters
+            let (net, warnings) = try TrailNetwork.fromGPX(doc.namedAfterFile(path), options: options)
             let data = try net.serialize()
             let file = try TVRFile(data: data)
             let a = NetworkAnalysis(file)
-            report.conversion = .init(bytes: data.count, shareOfGPX: round3(Double(data.count) / Double(max(1, bytes))),
+            report.conversion = .init(snapMeters: snapMeters, bytes: data.count, shareOfGPX: round3(Double(data.count) / Double(max(1, bytes))),
                                       nodes: file.nodes.count, edges: file.edges.count, routes: file.routes.count,
                                       junctions: a.junctions.count, pieces: a.pieces, warnings: warnings)
         } catch {

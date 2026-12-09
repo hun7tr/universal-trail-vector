@@ -17,6 +17,8 @@ enum Inspect {
                   heights and distances in m)
       --all       list every route and junction (default: the first 20)
       --edges     also list the edges
+      --snap 10   for GPX files: how close (meters) a track end must come to
+                  another track to be joined to it, as in "tvr convert"
 
     Exit status: 0 when every file is valid, 1 otherwise.
     ("tvr info" is the same command.)
@@ -25,7 +27,9 @@ enum Inspect {
     static let listLimit = 20
 
     static func run(_ argv: [String], _ console: Console) throws -> Int32 {
-        let args = try Arguments(argv, values: [], flags: ["json", "all", "edges"])
+        let args = try Arguments(argv, values: ["snap"], flags: ["json", "all", "edges"])
+        let snap = try args.double("snap", default: Convert.defaultSnapMeters)
+        guard snap <= 1000 else { throw UsageError("--snap must be at most 1000 meters") }
         guard !args.positional.isEmpty else { throw UsageError("name at least one .tvr or GPX file or folder") }
 
         var paths: [String] = []
@@ -44,7 +48,7 @@ enum Inspect {
         var reports: [FileReport] = []
         var allValid = true
         for (i, path) in paths.enumerated() {
-            let report = inspect(path)
+            let report = inspect(path, snapMeters: snap)
             allValid = allValid && report.valid
             if json {
                 reports.append(report)
@@ -63,7 +67,7 @@ enum Inspect {
         return allValid ? 0 : 1
     }
 
-    static func inspect(_ path: String) -> FileReport {
+    static func inspect(_ path: String, snapMeters: Double = Convert.defaultSnapMeters) -> FileReport {
         let url = URL(fileURLWithPath: path)
         let type = Path.fileExtension(path) == "gpx" ? "gpx" : "tvr"
         let data: Data
@@ -76,7 +80,7 @@ enum Inspect {
         if type == "gpx" {
             do {
                 let doc = try GPXDocument(data: data)
-                let gpx = Reports.gpx(doc, bytes: data.count, path: path)
+                let gpx = Reports.gpx(doc, bytes: data.count, path: path, snapMeters: snapMeters)
                 return FileReport(file: path, type: type, bytes: data.count, valid: true,
                                   warnings: gpx.conversion?.warnings ?? [], gpx: gpx)
             } catch {
@@ -285,7 +289,9 @@ enum Inspect {
         }
         out.append("")
         if let c = g.conversion {
-            out.append("As .tvr (default settings): \(Text.bytes(c.bytes)), \(Text.percent(c.shareOfGPX, of: 1)) of the GPX")
+            let snap = c.snapMeters > 0 ? ", track ends joined within \(Text.meters(c.snapMeters))" : ""
+            out.append("As .tvr (default settings\(snap)): "
+                + "\(Text.bytes(c.bytes)), \(Text.percent(c.shareOfGPX, of: 1)) of the GPX")
             out.append("  \(Text.plural(c.nodes, "node")), \(Text.plural(c.edges, "edge")), "
                 + "\(Text.plural(c.routes, "route")), \(Text.plural(c.junctions, "junction")), "
                 + (c.pieces == 1 ? "all connected" : "\(c.pieces) separate pieces"))

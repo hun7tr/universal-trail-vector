@@ -226,6 +226,31 @@ final class ToolTests: XCTestCase {
         XCTAssertEqual(file.string(file.edges[0].name), "Day 1")
     }
 
+    func testSideTrailsAreJoinedUnlessSnapIsZero() throws {
+        // A main trail and a side trail that starts 5 m beside its middle.
+        let gpx = try path("side.gpx")
+        var xml = "<gpx version=\"1.1\"><trk><name>Main</name><trkseg>"
+        for k in 0 ... 40 { xml += "<trkpt lat=\"\(String(format: "%.4f", 43.0 + 0.0005 * Double(k)))\" lon=\"-110.0\"/>" }
+        xml += "</trkseg></trk><trk><name>Side</name><trkseg>"
+        for k in 0 ... 9 {
+            xml += "<trkpt lat=\"43.0103\" lon=\"\(String(format: "%.7f", -109.9999386 + 0.001 * Double(k)))\"/>"
+        }
+        try (xml + "</trkseg></trk></gpx>").write(toFile: gpx, atomically: true, encoding: .utf8)
+
+        let joined = tvr("convert", gpx, "-o", try path("joined.tvr"))
+        XCTAssertEqual(joined.status, 0, joined.output.err)
+        XCTAssertTrue(joined.output.out.contains("3 edges, 2 routes, 1 junction"), joined.output.out)
+        let apart = tvr("convert", gpx, "-o", try path("apart.tvr"), "--snap", "0")
+        XCTAssertEqual(apart.status, 0, apart.output.err)
+        XCTAssertTrue(apart.output.out.contains("2 edges, 2 routes,"), apart.output.out)
+        XCTAssertFalse(apart.output.out.contains("junction"), apart.output.out)
+
+        let preview = tvr("inspect", gpx)
+        XCTAssertTrue(preview.output.out.contains("1 junction, all connected"), preview.output.out)
+        XCTAssertTrue(tvr("inspect", gpx, "--snap", "0").output.out.contains("2 separate pieces"))
+        XCTAssertEqual(tvr("convert", gpx, "--snap", "5000").status, 2)
+    }
+
     func testGPXExportCountsWrittenPoints() throws {
         let source = try copyFixture(tetonTVR, to: "teton.tvr")
         let r = tvr("convert", source, "--level", "2")
@@ -342,7 +367,7 @@ final class ToolTests: XCTestCase {
 
         let text = tvr("inspect", tetonGPX.path)
         XCTAssertTrue(text.output.out.contains("Tracks and routes"), text.output.out)
-        XCTAssertTrue(text.output.out.contains("As .tvr (default settings)"), text.output.out)
+        XCTAssertTrue(text.output.out.contains("As .tvr (default settings"), text.output.out)
     }
 
     func testInspectReportsBrokenFiles() throws {

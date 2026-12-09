@@ -180,6 +180,12 @@ public struct GPXConversionOptions {
     public var coordinatePrecision = 5
     public var elevationPrecision = 0
     public var simplifyMeters = 1.0
+    /// Joins tracks that touch: a line end that comes within this many meters
+    /// of another line, or of a distant part of its own line, is moved onto it,
+    /// and that line is split there, so that side trails and alternates get a
+    /// junction. 0 joins only line ends that fall on the same grid position, as
+    /// the prototype does. Lines that only cross are not split.
+    public var snapMeters = 0.0
     public var write = TrailNetwork.WriteOptions()
     public var generator = "Universal Trail Vector (Swift)"
     public init() {}
@@ -188,7 +194,9 @@ public struct GPXConversionOptions {
 extension TrailNetwork {
     /// Builds a network from GPX: each track segment or route becomes an edge,
     /// coinciding ends become shared nodes, and consecutive connecting lines
-    /// are chained into routes. Warnings name lines that were skipped.
+    /// are chained into routes. With `snapMeters` above 0, line ends near
+    /// another line are joined to it and that line is split into several
+    /// edges (see `LineJoiner`). Warnings name lines that were skipped.
     public static func fromGPX(_ gpx: GPXDocument, options: GPXConversionOptions = .init()) throws
         -> (network: TrailNetwork, warnings: [String])
     {
@@ -198,11 +206,46 @@ extension TrailNetwork {
                                    elevationPrecision: options.elevationPrecision, hasElevation: hasZ)
         var warnings: [String] = []
         var edgeList: [Int] = []
-        for line in gpx.lines {
-            if let ei = net.addLine(line.points, name: line.name, simplifyMeters: options.simplifyMeters) {
-                edgeList.append(ei)
-            } else {
-                warnings.append("skipped line \"\(line.name)\" with fewer than 2 distinct points")
+        if options.snapMeters > 0 {
+            guard options.snapMeters.isFinite, options.snapMeters <= 1000 else {
+                throw TVRError("the snap distance must be 0 to 1000 meters, not \(options.snapMeters)")
+            }
+            // Lines with two distinct points or more take part in joining.
+            var names: [String] = []
+            var lines: [[Point]] = []
+            for line in gpx.lines {
+                var pts: [Point] = []
+                pts.reserveCapacity(line.points.count)
+                for p in line.points {
+                    if let last = pts.last, last.longitude == p.longitude, last.latitude == p.latitude { continue }
+                    pts.append(p)
+                }
+                if pts.count >= 2 {
+                    names.append(line.name)
+                    lines.append(pts)
+                } else {
+                    warnings.append("skipped line \"\(line.name)\" with fewer than 2 distinct points")
+                }
+            }
+            var joiner = LineJoiner(lines: lines, tolerance: options.snapMeters,
+                                    gridMeters: 111_319.49 / net.cs)
+            joiner.run()
+            for (li, pieces) in joiner.pieces().enumerated() {
+                for piece in pieces {
+                    if let ei = net.addLine(piece, name: names[li], simplifyMeters: options.simplifyMeters) {
+                        edgeList.append(ei)
+                    } else {
+                        warnings.append("skipped a piece of line \"\(names[li])\" shorter than the grid")
+                    }
+                }
+            }
+        } else {
+            for line in gpx.lines {
+                if let ei = net.addLine(line.points, name: line.name, simplifyMeters: options.simplifyMeters) {
+                    edgeList.append(ei)
+                } else {
+                    warnings.append("skipped line \"\(line.name)\" with fewer than 2 distinct points")
+                }
             }
         }
         var groups: [[Int]] = []
