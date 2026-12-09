@@ -65,7 +65,7 @@ final class ToolTests: XCTestCase {
     func testHelpVersionAndUnknownCommand() {
         let version = tvr("--version")
         XCTAssertEqual(version.status, 0)
-        XCTAssertTrue(version.output.out.contains("file format 0.1"), version.output.out)
+        XCTAssertTrue(version.output.out.contains("file format 0.2"), version.output.out)
 
         let help = tvr("convert", "--help")
         XCTAssertEqual(help.status, 0)
@@ -326,8 +326,11 @@ final class ToolTests: XCTestCase {
         // A piece of trail that touches nothing else, as when GPX lines do not meet exactly.
         _ = try XCTUnwrap(net.addLine(line((-109.90, 43.00, 2000), (-109.90, 43.01, 2000)), name: "Loose"))
         let main = net.addRoute(name: "Main", entries: [.init(edge: trunk), .init(edge: west)])
-        net.addRoute(name: "East alternate", entries: [.init(edge: east)], alternateOf: main)
+        net.addRoute(name: "East alternate", entries: [.init(edge: east)], alternateOf: main, role: .detour)
         net.addRoute(name: "North branch", entries: [.init(edge: trunk), .init(edge: branch)])
+        let group = net.addRoute(name: "Side trips", entries: [], role: .group)
+        net.addRoute(name: "Hut and back", entries: [.init(edge: branch), .init(edge: west, gapBefore: true)],
+                     alternateOf: main, role: .access, partOf: group)
         let networkPath = try path("network.tvr")
         try net.serialize().write(to: URL(fileURLWithPath: networkPath))
 
@@ -338,18 +341,24 @@ final class ToolTests: XCTestCase {
         XCTAssertEqual(report.network.openEnds, 4) // start, branch end, both ends of the loose piece
         XCTAssertEqual(report.network.edgesWithoutRoute, 1)
         XCTAssertEqual(report.junctions.first?.edges, 4)
-        XCTAssertEqual(report.junctions.first?.routes, [0, 1, 2])
+        XCTAssertEqual(report.junctions.first?.routes, [0, 1, 2, 4])
         XCTAssertEqual(report.junctions.first?.position, Position(longitude: j.0, latitude: j.1))
-        XCTAssertEqual(report.routes[0].alternates, [1])
+        XCTAssertEqual(report.routes[0].alternates, [1, 4])
         XCTAssertEqual(report.routes[1].alternateOf, 0)
         XCTAssertEqual(report.routes[1].joinsParent, true)
         XCTAssertEqual(report.routes[0].junctions, 1)
+        XCTAssertEqual(report.routes[1].role, "detour")
+        XCTAssertNil(report.routes[0].role)
+        XCTAssertEqual(report.routes[3].parts, [4])
+        XCTAssertEqual(report.routes[3].edges, 0)
+        XCTAssertEqual(report.routes[4].partOf, 3)
+        XCTAssertEqual(report.routes[4].gaps, 1)
         XCTAssertEqual(report.network.lengthKm, report.edges.reduce(0) { $0 + $1.lengthKm }, accuracy: 0.01)
 
         let r = tvr("inspect", networkPath, "--edges")
         XCTAssertEqual(r.status, 0, r.output.err)
         for expected in ["1 junction", "2 separate pieces", "alternate of 0", "Junctions", "Edges", "Loose",
-                         "note: The trail falls apart"] {
+                         "note: The trail falls apart", "detour", "group; routes: 4", "access; alternate of 0; part of 3; 1 gap"] {
             XCTAssertTrue(r.output.out.contains(expected), "missing \(expected) in\n\(r.output.out)")
         }
     }

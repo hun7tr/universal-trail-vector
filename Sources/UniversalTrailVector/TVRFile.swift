@@ -92,6 +92,18 @@ public final class TVRFile {
         tags(.file).first { $0.key == key }?.value
     }
 
+    // MARK: Routes
+
+    /// The entries of a route, in walking order (empty for a group).
+    public func entries(route: Int) -> ArraySlice<RouteEntry> {
+        routeEntries[routes[route].entryRange]
+    }
+
+    /// Routes that are part of a route or group, in file order.
+    public func parts(of route: Int) -> [Int] {
+        routes.indices.filter { routes[$0].partOf == route }
+    }
+
     // MARK: Coordinates
 
     public func degrees(_ p: GridPoint) -> (longitude: Double, latitude: Double) {
@@ -244,6 +256,10 @@ private struct Parsed {
         guard versionMajor == TVRFormat.versionMajor else {
             throw TVRError("unsupported major version \(versionMajor)")
         }
+        // Before 1.0 every draft may be incompatible (SPEC.md 3.1).
+        guard versionMajor != 0 || TVRFormat.readableMinorVersions.contains(versionMinor) else {
+            throw TVRError("unsupported draft version 0.\(versionMinor)")
+        }
         guard r.u32(12) == UInt32(TVRFormat.headerSize) else { throw TVRError("bad header size") }
         let flags = r.u32(16)
         hasElevation = flags & TVRFormat.flagElevation != 0
@@ -371,25 +387,46 @@ private struct Parsed {
         }
 
         // Route entries and routes
+        // Version 0.1 had no gap bit: the edge index was e >> 1 (SPEC.md 3.1).
+        let hasGaps = versionMajor > 0 || versionMinor >= 2
         let re = found[SectionType.routeEntries]!
         for i in 0 ..< re.count {
             let v = r.u32(re.range.lowerBound + 4 * i)
-            let entry = RouteEntry(edge: Int(v >> 1), reversed: v & 1 == 1)
+            let entry = hasGaps ? RouteEntry(edge: Int(v >> 2), reversed: v & 1 == 1, gapBefore: v & 2 == 2)
+                : RouteEntry(edge: Int(v >> 1), reversed: v & 1 == 1)
             guard entry.edge < edges.count else { throw TVRError("route entry \(i): edge index out of range") }
             routeEntries.append(entry)
         }
         let ro = found[SectionType.routes]!
         for i in 0 ..< ro.count {
             let o = ro.range.lowerBound + i * TVRFormat.routeRecordSize
-            let alt = Int(r.u32(o + 16))
+            let alt = Int(r.u32(o + 16)), part = Int(r.u32(o + 28))
             let route = RouteRecord(id: r.u64(o), name: try checkString(Int(r.u32(o + 8))), flags: r.u32(o + 12),
                                     alternateOf: alt == 0 ? nil : alt - 1, firstEntry: Int(r.u32(o + 20)),
-                                    entryCount: Int(r.u32(o + 24)), lengthMM: r.u64(o + 32),
-                                    ascentDM: r.u32(o + 40), descentDM: r.u32(o + 44))
-            guard route.entryCount >= 1, route.firstEntry + route.entryCount <= routeEntries.count else {
+                                    entryCount: Int(r.u32(o + 24)), partOf: part == 0 ? nil : part - 1,
+                                    lengthMM: r.u64(o + 32), ascentDM: r.u32(o + 40), descentDM: r.u32(o + 44))
+            if hasGaps {
+                guard route.flags & ~0xF == 0 else { throw TVRError("route \(i): unknown flag bits") }
+            } else {
+                guard route.flags == 0, part == 0 else {
+                    throw TVRError("route \(i): flags and reserved must be 0 in version 0.1")
+                }
+            }
+            guard route.firstEntry + route.entryCount <= routeEntries.count else {
                 throw TVRError("route \(i): bad entry range")
             }
+            if route.role == .group {
+                guard route.entryCount == 0, route.lengthMM == 0, route.ascentDM == 0, route.descentDM == 0 else {
+                    throw TVRError("route \(i): a group has no entries, length, ascent or descent")
+                }
+            } else {
+                guard route.entryCount >= 1 else { throw TVRError("route \(i): no entries") }
+                guard !routeEntries[route.firstEntry].gapBefore else {
+                    throw TVRError("route \(i): first entry has a gap")
+                }
+            }
             if let a = route.alternateOf, a >= ro.count { throw TVRError("route \(i): alternate_of out of range") }
+            if let p = route.partOf, p >= ro.count { throw TVRError("route \(i): part_of out of range") }
             routes.append(route)
         }
 

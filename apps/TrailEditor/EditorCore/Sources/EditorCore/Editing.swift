@@ -108,8 +108,9 @@ extension TrailNetwork {
             for entry in routes[ri].entries {
                 if entry.edge == id {
                     out += entry.reversed
-                        ? [RouteEntry(edge: bID, reversed: true), RouteEntry(edge: a.id, reversed: true)]
-                        : [RouteEntry(edge: a.id), RouteEntry(edge: bID)]
+                        ? [RouteEntry(edge: bID, reversed: true, gapBefore: entry.gapBefore),
+                           RouteEntry(edge: a.id, reversed: true)]
+                        : [RouteEntry(edge: a.id, gapBefore: entry.gapBefore), RouteEntry(edge: bID)]
                 } else {
                     out.append(entry)
                 }
@@ -152,7 +153,8 @@ extension TrailNetwork {
                 // walking direction along the merged edge
                 let forward = !(entry.reversed != (isFirst ? flip1 : flip2))
                 let expectNext = forward == isFirst ? (isFirst ? at[1].id : at[0].id) : nil
-                guard let other = expectNext, i + 1 < entries.count, entries[i + 1].edge == other else {
+                guard let other = expectNext, i + 1 < entries.count, entries[i + 1].edge == other,
+                      !entries[i + 1].gapBefore else {
                     throw TrailFileError("Route „\(newRoutes[ri].name)“ beginnt oder endet an diesem Knoten; Zusammenfügen würde sie verändern.")
                 }
                 let nextFirst = other == at[0].id
@@ -160,7 +162,7 @@ extension TrailNetwork {
                 guard nextForward == forward else {
                     throw TrailFileError("Route „\(newRoutes[ri].name)“ kehrt an diesem Knoten um.")
                 }
-                out.append(RouteEntry(edge: mergedID, reversed: !forward))
+                out.append(RouteEntry(edge: mergedID, reversed: !forward, gapBefore: entry.gapBefore))
                 i += 2
             }
             newRoutes[ri].entries = out
@@ -205,6 +207,7 @@ extension TrailNetwork {
             for (k, part) in parts.enumerated() {
                 var copy = r
                 copy.entries = part
+                copy.entries[0].gapBefore = false
                 if k > 0 {
                     copy.id = TrailIDs.random(avoiding: allIDs.union(newRoutes.map(\.id)))
                     copy.name = "\(r.name) (\(k + 1))"
@@ -212,8 +215,9 @@ extension TrailNetwork {
                 newRoutes.append(copy)
             }
         }
-        for i in newRoutes.indices where newRoutes[i].alternateOf.map(removed.contains) == true {
-            newRoutes[i].alternateOf = nil
+        for i in newRoutes.indices {
+            if newRoutes[i].alternateOf.map(removed.contains) == true { newRoutes[i].alternateOf = nil }
+            if newRoutes[i].partOf.map(removed.contains) == true { newRoutes[i].partOf = nil }
         }
         routes = newRoutes
         removeUnusedNodes()
@@ -283,6 +287,7 @@ extension TrailNetwork {
         let ri = try routeIdx(routeID)
         guard let e = edge(edgeID) else { throw TrailFileError("Abschnitt nicht gefunden.") }
         let r = routes[ri]
+        guard r.role != .group else { throw TrailFileError("Eine Gruppe hat keine eigenen Abschnitte.") }
         func ends(_ entry: RouteEntry) -> (TrailID, TrailID)? {
             guard let x = edge(entry.edge) else { return nil }
             return entry.reversed ? (x.end, x.start) : (x.start, x.end)
@@ -302,9 +307,12 @@ extension TrailNetwork {
     public mutating func removeFromRouteEnd(_ routeID: TrailID, edge edgeID: TrailID) throws {
         let ri = try routeIdx(routeID)
         if routes[ri].entries.last?.edge == edgeID { routes[ri].entries.removeLast() }
-        else if routes[ri].entries.first?.edge == edgeID { routes[ri].entries.removeFirst() }
+        else if routes[ri].entries.first?.edge == edgeID {
+            routes[ri].entries.removeFirst()
+            if !routes[ri].entries.isEmpty { routes[ri].entries[0].gapBefore = false }
+        }
         else { throw TrailFileError("Nur der erste oder letzte Abschnitt einer Route kann entfernt werden.") }
-        if routes[ri].entries.isEmpty { try deleteRoute(routeID) }
+        if routes[ri].entries.isEmpty, routes[ri].role != .group { try deleteRoute(routeID) }
     }
 
     public mutating func renameRoute(_ id: TrailID, to name: String) throws {
@@ -324,10 +332,47 @@ extension TrailNetwork {
         routes[ri].alternateOf = parent
     }
 
+    /// Sets what a route is (SPEC.md 1.3). Only a route without edges can be a group.
+    public mutating func setRole(_ id: TrailID, to role: TrailRouteRole) throws {
+        let ri = try routeIdx(id)
+        if role == .group, !routes[ri].entries.isEmpty {
+            throw TrailFileError("Nur eine Route ohne Abschnitte kann eine Gruppe sein.")
+        }
+        if role != .group, routes[ri].entries.isEmpty {
+            throw TrailFileError("Eine Route ohne Abschnitte kann nur eine Gruppe sein.")
+        }
+        routes[ri].role = role
+    }
+
+    /// Makes a route part of another route (a section) or of a group, or of nothing.
+    public mutating func setPartOf(_ id: TrailID, of parent: TrailID?) throws {
+        let ri = try routeIdx(id)
+        if let p = parent {
+            var cur: TrailID? = p
+            while let c = cur {
+                if c == id { throw TrailFileError("Eine Route kann nicht Teil von sich selbst sein.") }
+                guard let r = route(c) else { throw TrailFileError("Route nicht gefunden.") }
+                cur = r.partOf
+            }
+        }
+        routes[ri].partOf = parent
+    }
+
+    /// Creates an empty group that other routes can be part of.
+    @discardableResult
+    public mutating func addGroup(name: String) -> TrailID {
+        let id = newID()
+        routes.append(TrailRoute(id: id, name: name, entries: [], role: .group))
+        return id
+    }
+
     public mutating func deleteRoute(_ id: TrailID) throws {
         _ = try routeIdx(id)
         routes.removeAll { $0.id == id }
-        for i in routes.indices where routes[i].alternateOf == id { routes[i].alternateOf = nil }
+        for i in routes.indices {
+            if routes[i].alternateOf == id { routes[i].alternateOf = nil }
+            if routes[i].partOf == id { routes[i].partOf = nil }
+        }
     }
 
     // MARK: Combining files
@@ -361,8 +406,11 @@ extension TrailNetwork {
         for r in other.routes {
             var c = r
             c.id = routeMap[r.id]!
-            c.entries = r.entries.map { RouteEntry(edge: edgeMap[$0.edge] ?? $0.edge, reversed: $0.reversed) }
+            c.entries = r.entries.map {
+                RouteEntry(edge: edgeMap[$0.edge] ?? $0.edge, reversed: $0.reversed, gapBefore: $0.gapBefore)
+            }
             c.alternateOf = r.alternateOf.flatMap { routeMap[$0] }
+            c.partOf = r.partOf.flatMap { routeMap[$0] }
             routes.append(c)
         }
         for (k, v) in other.tags where tags[k] == nil { tags[k] = v }

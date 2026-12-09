@@ -59,6 +59,7 @@ final class ReaderTests: XCTestCase {
         let file = try TVRFile(contentsOf: tetonTVR)
         let v = try file.validate()
         XCTAssertEqual(file.versionMajor, 0)
+        XCTAssertEqual(file.versionMinor, 2)
         XCTAssertEqual(file.coordinatePrecision, 5)
         XCTAssertTrue(file.hasElevation)
         XCTAssertEqual(file.nodes.count, 5)
@@ -69,7 +70,7 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(file.routes[0].descentDM, 28650)
         XCTAssertEqual(file.routes[0].id, 3_963_969_634_637_324_450)
         XCTAssertEqual(file.edges.map(\.lengthMM), [16_677_877, 8_757_836, 14_175_370, 17_802_708])
-        XCTAssertEqual(v.vertices.map { $0.reduce(0) { $0 + $1.count } }, [2113, 598, 194, 63, 18, 8])
+        XCTAssertEqual(v.vertices.map { $0.reduce(0) { $0 + $1.count } }, [2113, 63, 18, 8])
         XCTAssertEqual(v.vertices[0][2][100], GridPoint(x: -11_085_107, y: 4_372_558, z: 3195))
         XCTAssertEqual(v.cumulativeMeters[2][100], 2233.2419036090305, accuracy: 1e-6)
         XCTAssertEqual(file.fileTag("attribution"), "OpenStreetMap contributors")
@@ -80,8 +81,9 @@ final class ReaderTests: XCTestCase {
     func testLevelChoice() throws {
         let file = try TVRFile(contentsOf: tetonTVR)
         XCTAssertEqual(file.level(forTolerance: 0.5), 0)
-        XCTAssertEqual(file.level(forTolerance: 10), 1)
-        XCTAssertEqual(file.level(forTolerance: 100), 2)
+        XCTAssertEqual(file.level(forTolerance: 100), 0)
+        XCTAssertEqual(file.level(forTolerance: 200), 1)
+        XCTAssertEqual(file.level(forTolerance: 1000), 2)
         XCTAssertEqual(file.level(forTolerance: 100_000), file.levels.count - 1)
     }
 
@@ -99,7 +101,7 @@ final class ReaderTests: XCTestCase {
                 XCTAssertEqual(s.payloadBytes, file.levels[li].chunkRange.reduce(0) { $0 + file.chunks[$1].geomLength })
             }
         }
-        XCTAssertEqual(try TVRFile(contentsOf: tetonTVR).summary(level: 1).tolerance, 10)
+        XCTAssertEqual(try TVRFile(contentsOf: tetonTVR).summary(level: 1).tolerance, 160)
     }
 
     func testCorruptionDetected() throws {
@@ -115,6 +117,62 @@ final class ReaderTests: XCTestCase {
         bytes[8] = 1
         XCTAssertThrowsError(try TVRFile(data: Data(bytes)))
     }
+
+    func testUnknownDraftVersionRejected() throws {
+        var bytes = [UInt8](try Data(contentsOf: tetonTVR))
+        bytes[10] = 3
+        resealHeader(&bytes)
+        XCTAssertThrowsError(try TVRFile(data: Data(bytes))) {
+            XCTAssertEqual("\($0)", "unsupported draft version 0.3")
+        }
+    }
+
+    /// A 0.1 file has no gap bit: its route entries hold the edge index in e >> 1.
+    func testReadsVersion01() throws {
+        let original = try Data(contentsOf: tetonTVR)
+        let new = try TVRFile(data: original)
+        var bytes = [UInt8](original)
+        patchSection(&bytes, "RTEL") { data in
+            for i in stride(from: 0, to: data.count, by: 4) {
+                let v = UInt32(data[i]) | UInt32(data[i + 1]) << 8 | UInt32(data[i + 2]) << 16 | UInt32(data[i + 3]) << 24
+                XCTAssertEqual(v & 2, 0)
+                let old = (v >> 2) << 1 | (v & 1)
+                for k in 0 ..< 4 { data[i + k] = UInt8(old >> (8 * UInt32(k)) & 0xFF) }
+            }
+        }
+        bytes[10] = 1
+        resealHeader(&bytes)
+        let old = try TVRFile(data: Data(bytes))
+        try old.validate()
+        XCTAssertEqual(old.versionMinor, 1)
+        XCTAssertEqual(old.routeEntries, new.routeEntries)
+        XCTAssertEqual(old.routes[0].role, .none)
+        XCTAssertNil(old.routes[0].partOf)
+    }
+}
+
+/// Recomputes the header CRC after a change to the header or section table.
+func resealHeader(_ bytes: inout [UInt8]) {
+    let count = Int(bytes[24]) | Int(bytes[25]) << 8
+    let crc = CRC32.checksum(Array(bytes[0 ..< 60]) + Array(bytes[64 ..< 64 + 32 * count]))
+    for k in 0 ..< 4 { bytes[60 + k] = UInt8(crc >> (8 * UInt32(k)) & 0xFF) }
+}
+
+/// Lets `change` edit a section's bytes in place, then fixes its CRC and the header CRC.
+func patchSection(_ bytes: inout [UInt8], _ type: String, _ change: (inout [UInt8]) -> Void) {
+    let count = Int(bytes[24]) | Int(bytes[25]) << 8
+    func u64(_ o: Int) -> Int { (0 ..< 8).reduce(0) { $0 | Int(bytes[o + $1]) << (8 * $1) } }
+    for i in 0 ..< count {
+        let pos = 64 + 32 * i
+        guard Array(bytes[pos ..< pos + 4]) == Array(type.utf8) else { continue }
+        let off = u64(pos + 8), length = u64(pos + 16)
+        var data = Array(bytes[off ..< off + length])
+        change(&data)
+        bytes.replaceSubrange(off ..< off + length, with: data)
+        let crc = CRC32.checksum(data)
+        for k in 0 ..< 4 { bytes[pos + 24 + k] = UInt8(crc >> (8 * UInt32(k)) & 0xFF) }
+    }
+    resealHeader(&bytes)
 }
 
 final class NavigationTests: XCTestCase {
@@ -268,6 +326,84 @@ final class WriterTests: XCTestCase {
         XCTAssertEqual(Set(file.routes(usingEdge: trunk)), [0, 2, 3])
     }
 
+    /// The branching network of the Python tests: Trunk S-J, West and East J-E, Branch J-F.
+    private func branchingNetwork() throws -> (TrailNetwork, trunk: Int, west: Int, east: Int, branch: Int) {
+        func line(_ a: (Double, Double, Double), _ b: (Double, Double, Double), bend: Double = 0) -> [TrailNetwork.Point] {
+            (0 ... 25).map { i in
+                let t = Double(i) / 25
+                return (longitude: a.0 + (b.0 - a.0) * t + bend * sin(.pi * t), latitude: a.1 + (b.1 - a.1) * t,
+                        elevation: a.2 + (b.2 - a.2) * t)
+            }
+        }
+        let s = (-110.00, 43.00, 2000.0), j = (-110.00, 43.01, 2100.0)
+        let e = (-110.00, 43.03, 2250.0), f = (-109.98, 43.02, 2050.0)
+        let net = try TrailNetwork()
+        let trunk = try XCTUnwrap(net.addLine(line(s, j), name: "Trunk"))
+        let west = try XCTUnwrap(net.addLine(line(j, e, bend: -0.003), name: "West"))
+        let east = try XCTUnwrap(net.addLine(line(j, e, bend: 0.003), name: "East"))
+        let branch = try XCTUnwrap(net.addLine(line(j, f), name: "Branch"))
+        return (net, trunk, west, east, branch)
+    }
+
+    func testRouteWithGap() throws {
+        let (net, trunk, west, _, branch) = try branchingNetwork()
+        // West ends at E, Branch starts at J: the route continues elsewhere.
+        net.addRoute(name: "With gap", entries: [.init(edge: trunk), .init(edge: west), .init(edge: branch, gapBefore: true)])
+        var options = TrailNetwork.WriteOptions()
+        options.levelTolerances = [160]
+        let file = try TVRFile(data: try net.serialize(options: options))
+        try file.validate()
+        XCTAssertEqual(file.entries(route: 0).map(\.gapBefore), [false, false, true])
+        XCTAssertEqual(file.routes[0].lengthMM, file.edges[trunk].lengthMM + file.edges[west].lengthMM + file.edges[branch].lengthMM)
+        let start = TrailPosition(edge: branch, distance: 0, offTrail: 0, longitude: -110.00, latitude: 43.01)
+        XCTAssertEqual(file.routeDistances(route: 0, to: start),
+                       [Double(file.edges[trunk].lengthMM + file.edges[west].lengthMM) / 1000])
+        let gpx = try file.gpx(level: 0)
+        XCTAssertEqual(gpx.components(separatedBy: "<trkseg>").count - 1, 3) // route in two pieces, East alone
+
+        net.addRoute(name: "Starts with gap", entries: [.init(edge: trunk, gapBefore: true)])
+        XCTAssertThrowsError(try net.serialize()) {
+            XCTAssertEqual("\($0)", "route 1 \"Starts with gap\": the first edge cannot have a gap before it")
+        }
+    }
+
+    func testRolesGroupsAndSections() throws {
+        let (net, trunk, west, east, branch) = try branchingNetwork()
+        let main = net.addRoute(name: "Main", entries: [.init(edge: trunk), .init(edge: west)], role: .main)
+        let group = net.addRoute(name: "Alternates", entries: [], role: .group)
+        net.addRoute(name: "East", entries: [.init(edge: east)], alternateOf: main, role: .detour, partOf: group)
+        net.addRoute(name: "To the hut", entries: [.init(edge: branch)], alternateOf: main, role: .access, partOf: group)
+        net.addRoute(name: "Section 1", entries: [.init(edge: trunk)], role: .section, partOf: main)
+        var options = TrailNetwork.WriteOptions()
+        options.levelTolerances = [160]
+        let data = try net.serialize(options: options)
+        let file = try TVRFile(data: data)
+        try file.validate()
+        XCTAssertEqual(file.routes.map(\.role), [.main, .group, .detour, .access, .section])
+        XCTAssertEqual(file.routes.map(\.partOf), [nil, nil, group, group, main])
+        XCTAssertEqual(file.parts(of: group), [2, 3])
+        XCTAssertEqual(file.routes[group].entryCount, 0)
+        XCTAssertEqual(file.routes[group].lengthMM, 0)
+        XCTAssertTrue(file.entries(route: group).isEmpty)
+        XCTAssertFalse(try file.gpx(level: 0).contains("<name>Alternates</name>"))
+        XCTAssertEqual(RouteRole(flags: 9), .none) // unknown roles read as none
+        XCTAssertEqual(RouteRole(name: "terminus"), .terminus)
+
+        net.addRoute(name: "Bad group", entries: [.init(edge: trunk)], role: .group)
+        XCTAssertThrowsError(try net.serialize()) {
+            XCTAssertEqual("\($0)", "route 5 \"Bad group\" is a group and cannot have edges of its own")
+        }
+    }
+
+    func testPartOfCycleRejected() throws {
+        let (net, _, west, east, _) = try branchingNetwork()
+        net.addRoute(name: "A", entries: [.init(edge: west)], role: .section, partOf: 1)
+        net.addRoute(name: "B", entries: [.init(edge: east)], role: .section, partOf: 0)
+        XCTAssertThrowsError(try net.serialize()) {
+            XCTAssertEqual("\($0)", "route 0 \"A\": parts form a cycle (a route is part of itself)")
+        }
+    }
+
     func testLatitudeBeyondPoleRejected() throws {
         // addLine does not check its points; the writer must not produce a file readers reject.
         let net = try TrailNetwork(hasElevation: false)
@@ -335,8 +471,9 @@ final class EditingTests: XCTestCase {
                                            id: e.id, tags: file.tags(.edge, index: i)), i)
         }
         for (i, r) in file.routes.enumerated() {
-            net.addRoute(name: file.string(r.name), entries: Array(file.routeEntries[r.firstEntry ..< r.firstEntry + r.entryCount]),
-                         alternateOf: r.alternateOf, tags: file.tags(.route, index: i), id: r.id)
+            net.addRoute(name: file.string(r.name), entries: Array(file.entries(route: i)),
+                         alternateOf: r.alternateOf, tags: file.tags(.route, index: i), id: r.id, role: r.role,
+                         partOf: r.partOf)
         }
         for (k, v) in file.tags(.file) { net.setFileTag(k, v) }
         let rebuilt = try net.serialize()

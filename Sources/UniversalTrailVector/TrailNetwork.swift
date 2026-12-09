@@ -27,16 +27,21 @@ public final class TrailNetwork {
 
     public struct Route {
         public var name: String
+        /// Edges in walking order; empty for a group.
         public var entries: [RouteEntry]
         public var alternateOf: Int?
         public var tags: Tags = []
         /// The stable id to write. Nil derives one from the name and the edges.
         public var id: UInt64?
+        public var role: RouteRole = .none
+        /// Index of the route or group this route is part of.
+        public var partOf: Int?
     }
 
     public struct WriteOptions {
         /// Tolerances of the levels above level 0, in meters, increasing.
-        public var levelTolerances: [Double] = [10, 40, 160, 640, 2560]
+        /// Finer levels than 160 m do not pay off (SPEC.md 8.1).
+        public var levelTolerances: [Double] = [160, 640, 2560]
         public var maxChunkVertices = 1024
         /// Recorded as the tolerance of level 0 (informative): how far level 0
         /// may deviate from the source data, in meters.
@@ -237,13 +242,15 @@ public final class TrailNetwork {
     }
 
     /// Adds a route. Peer routes leave `alternateOf` nil; an alternate names
-    /// the index of its parent route. Entries are checked when the network is
-    /// written.
+    /// the index of its parent route. A group (role `.group`) has no entries;
+    /// `partOf` names the route a section divides, or a group. Entries are
+    /// checked when the network is written.
     @discardableResult
     public func addRoute(name: String, entries: [RouteEntry], alternateOf: Int? = nil,
-                         tags: Tags = [], id: UInt64? = nil) -> Int
+                         tags: Tags = [], id: UInt64? = nil, role: RouteRole = .none, partOf: Int? = nil) -> Int
     {
-        routes.append(Route(name: name, entries: entries, alternateOf: alternateOf, tags: tags, id: id))
+        routes.append(Route(name: name, entries: entries, alternateOf: alternateOf, tags: tags, id: id,
+                            role: role, partOf: partOf))
         return routes.count - 1
     }
 
@@ -270,6 +277,7 @@ public final class TrailNetwork {
 
     func check(_ options: WriteOptions, routesMustConnect: Bool) throws {
         guard !edges.isEmpty else { throw TVRError("the network has no edges") }
+        guard edges.count <= 1 << 30 else { throw TVRError("a file can hold at most 2^30 edges") }
         guard (2 ... TVRFormat.maxChunkVertices).contains(options.maxChunkVertices) else {
             throw TVRError("chunk size must be 2 to \(TVRFormat.maxChunkVertices) vertices, not \(options.maxChunkVertices)")
         }
@@ -325,7 +333,12 @@ public final class TrailNetwork {
         for (ri, r) in routes.enumerated() {
             let label = r.name.isEmpty ? "route \(ri)" : "route \(ri) \"\(r.name)\""
             try checkTags(r.tags, label)
-            guard !r.entries.isEmpty else { throw TVRError("\(label) has no edges") }
+            if r.role == .group {
+                guard r.entries.isEmpty else { throw TVRError("\(label) is a group and cannot have edges of its own") }
+            } else {
+                guard !r.entries.isEmpty else { throw TVRError("\(label) has no edges") }
+                guard !r.entries[0].gapBefore else { throw TVRError("\(label): the first edge cannot have a gap before it") }
+            }
             var previousEnd: Int?
             for entry in r.entries {
                 guard edges.indices.contains(entry.edge) else {
@@ -333,21 +346,25 @@ public final class TrailNetwork {
                 }
                 let e = edges[entry.edge]
                 let (s, t) = entry.reversed ? (e.endNode, e.startNode) : (e.startNode, e.endNode)
-                if routesMustConnect, let p = previousEnd, p != s {
+                if routesMustConnect, let p = previousEnd, p != s, !entry.gapBefore {
                     throw TVRError("\(label): edge \(entry.edge) does not start where the edge before it ends")
                 }
                 previousEnd = t
             }
-            var seen: Set<Int> = [ri]
-            var k = ri
-            while let parent = routes[k].alternateOf {
-                guard routes.indices.contains(parent) else {
-                    throw TVRError("\(label): alternate of route \(parent), which does not exist")
+            for (link, what) in [(\Route.alternateOf, "alternate of"), (\Route.partOf, "part of")] {
+                var seen: Set<Int> = [ri]
+                var k = ri
+                while let next = routes[k][keyPath: link] {
+                    guard routes.indices.contains(next) else {
+                        throw TVRError("\(label): \(what) route \(next), which does not exist")
+                    }
+                    guard seen.insert(next).inserted else {
+                        throw TVRError(what == "alternate of"
+                            ? "\(label): alternates form a cycle (a route is an alternate of itself)"
+                            : "\(label): parts form a cycle (a route is part of itself)")
+                    }
+                    k = next
                 }
-                guard seen.insert(parent).inserted else {
-                    throw TVRError("\(label): alternates form a cycle (a route is an alternate of itself)")
-                }
-                k = parent
             }
         }
     }
@@ -516,7 +533,7 @@ public final class TrailNetwork {
             var length: UInt64 = 0
             var up: UInt32 = 0, down: UInt32 = 0
             for entry in r.entries {
-                entries.append(UInt32(entry.edge) << 1 | (entry.reversed ? 1 : 0))
+                entries.append(UInt32(entry.edge) << 2 | (entry.gapBefore ? 2 : 0) | (entry.reversed ? 1 : 0))
                 length += UInt64(roundHalfUp(cumulative[entry.edge][cumulative[entry.edge].count - 1] * 1000))
                 let (a, d) = edgeAscent[entry.edge]
                 if entry.reversed {
@@ -533,17 +550,17 @@ public final class TrailNetwork {
             var w = ByteWriter()
             for entry in r.entries {
                 w.u64(edgeIDs[entry.edge])
-                w.bytes.append(entry.reversed ? 1 : 0)
+                w.bytes.append((entry.gapBefore ? 2 : 0) | (entry.reversed ? 1 : 0))
             }
             h.update(w.bytes)
             let rid = r.id ?? StableIDHasher.unique(h.finalize(), taken: &takenRoutes)
             routeTable.u64(rid)
             routeTable.u32(sidx(r.name))
-            routeTable.u32(0)
+            routeTable.u32(r.role.rawValue)
             routeTable.u32(r.alternateOf.map { UInt32($0 + 1) } ?? 0)
             routeTable.u32(UInt32(first))
             routeTable.u32(UInt32(r.entries.count))
-            routeTable.u32(0)
+            routeTable.u32(r.partOf.map { UInt32($0 + 1) } ?? 0)
             routeTable.u64(length)
             routeTable.u32(up)
             routeTable.u32(down)

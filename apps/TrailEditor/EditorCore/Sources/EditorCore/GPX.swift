@@ -15,20 +15,25 @@ public enum GPXExport {
         }
         out.append("  </metadata>")
         var used = Set<TrailID>()
-        func track(_ name: String, _ pts: [Coordinate]) {
-            out.append("  <trk><name>\(xml(name))</name><trkseg>")
-            for p in pts {
-                var s = "    <trkpt lat=\"\(num(p.lat))\" lon=\"\(num(p.lon))\">"
-                if let e = p.ele { s += "<ele>\(num(e))</ele>" }
-                out.append(s + "</trkpt>")
+        /// One track; a route with gaps gets one segment per piece.
+        func track(_ name: String, _ pieces: [[Coordinate]]) {
+            out.append("  <trk><name>\(xml(name))</name>")
+            for pts in pieces {
+                out.append("  <trkseg>")
+                for p in pts {
+                    var s = "    <trkpt lat=\"\(num(p.lat))\" lon=\"\(num(p.lon))\">"
+                    if let e = p.ele { s += "<ele>\(num(e))</ele>" }
+                    out.append(s + "</trkpt>")
+                }
+                out.append("  </trkseg>")
             }
-            out.append("  </trkseg></trk>")
+            out.append("  </trk>")
         }
-        for r in net.routes {
+        for r in net.routes where r.role != .group {
             r.entries.forEach { used.insert($0.edge) }
-            track(r.name, net.points(of: r))
+            track(r.name, net.pieces(of: r))
         }
-        for e in net.edges where !used.contains(e.id) { track(e.name, e.points) }
+        for e in net.edges where !used.contains(e.id) { track(e.name, [e.points]) }
         out.append("</gpx>")
         return Data((out.joined(separator: "\n") + "\n").utf8)
     }

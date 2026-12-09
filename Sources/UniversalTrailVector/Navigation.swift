@@ -58,12 +58,12 @@ extension TVRFile {
     }
 
     /// Distances in meters from the start of a route to a trail position, one
-    /// per time the route passes the position's edge (usually one).
+    /// per time the route passes the position's edge (usually one). Gaps in
+    /// the route add no distance (SPEC.md 4.5).
     public func routeDistances(route: Int, to position: TrailPosition) -> [Double] {
-        let r = routes[route]
         var offset = 0.0
         var out: [Double] = []
-        for entry in routeEntries[r.firstEntry ..< r.firstEntry + r.entryCount] {
+        for entry in entries(route: route) {
             let length = Double(edges[entry.edge].lengthMM) / 1000
             if entry.edge == position.edge {
                 out.append(offset + (entry.reversed ? length - position.distance : position.distance))
@@ -75,9 +75,6 @@ extension TVRFile {
 
     /// Routes that use an edge, for example to list the alternatives at a junction.
     public func routes(usingEdge edge: Int) -> [Int] {
-        routes.indices.filter { ri in
-            let r = routes[ri]
-            return routeEntries[r.firstEntry ..< r.firstEntry + r.entryCount].contains { $0.edge == edge }
-        }
+        routes.indices.filter { ri in entries(route: ri).contains { $0.edge == edge } }
     }
 }

@@ -124,26 +124,29 @@ extension TVRFile {
             }
         }
 
-        // Routes (SPEC.md 4.6).
+        // Routes (SPEC.md 4.6). Entry ranges, groups and first-entry gaps are checked on opening.
         for (ri, r) in routes.enumerated() {
             var previousEnd: Int?
             var total: UInt64 = 0
-            for entry in routeEntries[r.firstEntry ..< r.firstEntry + r.entryCount] {
+            for entry in entries(route: ri) {
                 let e = edges[entry.edge]
                 let (s, t) = entry.reversed ? (e.endNode, e.startNode) : (e.startNode, e.endNode)
-                if let p = previousEnd, p != s { throw TVRError("route \(ri): entries do not connect") }
+                if let p = previousEnd, p != s, !entry.gapBefore { throw TVRError("route \(ri): entries do not connect") }
                 previousEnd = t
                 total &+= e.lengthMM
             }
             guard total == r.lengthMM else { throw TVRError("route \(ri): length_mm does not match its edges") }
-            var seen = Set<Int>()
-            var k = ri
-            while let parent = routes[k].alternateOf {
-                guard parent != ri, !seen.contains(parent) else {
-                    throw TVRError("route \(ri): alternate_of cycle")
+            for (link, what) in [(\RouteRecord.alternateOf, "alternate_of"), (\RouteRecord.partOf, "part_of")] {
+                var seen: Set<Int> = [ri]
+                var k = ri
+                while let next = routes[k][keyPath: link] {
+                    guard !seen.contains(next) else { throw TVRError("route \(ri): \(what) cycle") }
+                    seen.insert(next)
+                    k = next
                 }
-                seen.insert(parent)
-                k = parent
+            }
+            if let parent = r.alternateOf, routes[parent].role == .group {
+                warn("route \(ri): alternate of a group")
             }
         }
         return ValidationResult(vertices: levelVertices, levelZeroIndex: maps, cumulativeMeters: cumulative)

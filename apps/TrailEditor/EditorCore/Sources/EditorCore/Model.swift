@@ -70,10 +70,32 @@ public struct TrailEdge: Identifiable, Hashable, Sendable {
 public struct RouteEntry: Hashable, Sendable {
     public var edge: TrailID
     public var reversed: Bool
+    /// The route does not continue where the previous entry ended: the source
+    /// has a hole there (SPEC.md 4.5). Never set on the first entry.
+    public var gapBefore: Bool
 
-    public init(edge: TrailID, reversed: Bool = false) {
+    public init(edge: TrailID, reversed: Bool = false, gapBefore: Bool = false) {
         self.edge = edge
         self.reversed = reversed
+        self.gapBefore = gapBefore
+    }
+}
+
+/// What a route is (SPEC.md 1.3, 4.6). Raw values are the file's.
+public enum TrailRouteRole: UInt32, CaseIterable, Hashable, Sendable {
+    case none = 0, main, detour, terminus, access, section, group
+
+    /// German label for the editor.
+    public var label: String {
+        switch self {
+        case .none: return "Nicht angegeben"
+        case .main: return "Hauptroute"
+        case .detour: return "Umweg (kehrt zurück)"
+        case .terminus: return "Anderer Start oder anderes Ziel"
+        case .access: return "Zugang"
+        case .section: return "Etappe oder Teilstück"
+        case .group: return "Gruppe"
+        }
     }
 }
 
@@ -81,18 +103,24 @@ public struct RouteEntry: Hashable, Sendable {
 public struct TrailRoute: Identifiable, Hashable, Sendable {
     public var id: TrailID
     public var name: String
+    /// Edges in walking order; empty for a group.
     public var entries: [RouteEntry]
     /// The parent route if this route is an alternate (SPEC.md 1.2).
     public var alternateOf: TrailID?
     public var tags: [String: String]
+    public var role: TrailRouteRole
+    /// The route a section divides, or the group this route belongs to.
+    public var partOf: TrailID?
 
     public init(id: TrailID, name: String, entries: [RouteEntry], alternateOf: TrailID? = nil,
-                tags: [String: String] = [:]) {
+                tags: [String: String] = [:], role: TrailRouteRole = .none, partOf: TrailID? = nil) {
         self.id = id
         self.name = name
         self.entries = entries
         self.alternateOf = alternateOf
         self.tags = tags
+        self.role = role
+        self.partOf = partOf
     }
 }
 
@@ -157,13 +185,23 @@ public struct TrailNetwork: Hashable, Sendable {
         Set(nodes.map(\.id)).union(edges.map(\.id)).union(routes.map(\.id))
     }
 
-    /// The route's vertices in walking direction (level 0).
+    /// The route's vertices in walking direction (level 0). Pieces separated
+    /// by gaps follow each other directly; use `pieces(of:)` to keep them apart.
     public func points(of route: TrailRoute) -> [Coordinate] {
-        var out: [Coordinate] = []
+        pieces(of: route).flatMap { $0 }
+    }
+
+    /// The route's vertices in walking direction, one list per piece between gaps.
+    public func pieces(of route: TrailRoute) -> [[Coordinate]] {
+        var out: [[Coordinate]] = []
         for entry in route.entries {
             guard let e = edge(entry.edge) else { continue }
             let pts = entry.reversed ? Array(e.points.reversed()) : e.points
-            out += out.isEmpty ? pts : Array(pts.dropFirst())
+            if out.isEmpty || entry.gapBefore {
+                out.append(pts)
+            } else {
+                out[out.count - 1] += pts.dropFirst()
+            }
         }
         return out
     }
@@ -195,7 +233,14 @@ public struct TrailNetwork: Hashable, Sendable {
         }
         for r in routes {
             let label = "Route „\(r.name)“"
-            if r.entries.isEmpty { out.append("\(label) ist leer."); continue }
+            if r.role == .group {
+                if !r.entries.isEmpty { out.append("\(label) ist eine Gruppe und kann keine eigenen Abschnitte haben.") }
+            } else if r.entries.isEmpty {
+                out.append("\(label) ist leer.")
+                continue
+            } else if r.entries[0].gapBefore {
+                out.append("\(label) beginnt mit einer Lücke.")
+            }
             var prevEnd: TrailID?
             for entry in r.entries {
                 guard let e = edge(entry.edge) else {
@@ -203,22 +248,25 @@ public struct TrailNetwork: Hashable, Sendable {
                     break
                 }
                 let (s, t) = entry.reversed ? (e.end, e.start) : (e.start, e.end)
-                if let p = prevEnd, p != s {
+                if let p = prevEnd, p != s, !entry.gapBefore {
                     out.append("\(label) ist nicht zusammenhängend.")
                     break
                 }
                 prevEnd = t
             }
-            var seen: Set<TrailID> = [r.id]
-            var cur = r.alternateOf
-            while let c = cur {
-                if seen.contains(c) { out.append("\(label): Alternativen bilden einen Kreis."); break }
-                seen.insert(c)
-                guard let parent = route(c) else {
-                    out.append("\(label) ist Alternative einer fehlenden Route.")
-                    break
+            for (link, words) in [(\TrailRoute.alternateOf, ("Alternativen bilden einen Kreis", "ist Alternative einer fehlenden Route")),
+                                  (\TrailRoute.partOf, ("Teile bilden einen Kreis", "ist Teil einer fehlenden Route"))] {
+                var seen: Set<TrailID> = [r.id]
+                var cur = r[keyPath: link]
+                while let c = cur {
+                    if seen.contains(c) { out.append("\(label): \(words.0)."); break }
+                    seen.insert(c)
+                    guard let parent = route(c) else {
+                        out.append("\(label) \(words.1).")
+                        break
+                    }
+                    cur = parent[keyPath: link]
                 }
-                cur = parent.alternateOf
             }
         }
         return out

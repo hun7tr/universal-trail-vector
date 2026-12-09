@@ -190,6 +190,20 @@ struct RouteInspector: View {
                     Text("Alternative zu „\(r.name)“").tag(TrailID?.some(r.id))
                 }
             }
+            Picker("Rolle", selection: Binding(get: { route.role },
+                                               set: { v in actions.perform("Rolle der Route") { try $0.setRole(route.id, to: v) } })) {
+                // a group has no edges of its own, every other route has some
+                ForEach(TrailRouteRole.allCases.filter { ($0 == .group) == route.entries.isEmpty }, id: \.self) { r in
+                    Text(r.label).tag(r)
+                }
+            }
+            Picker("Teil von", selection: Binding(get: { route.partOf },
+                                                  set: { v in actions.perform("Route zuordnen") { try $0.setPartOf(route.id, of: v) } })) {
+                Text("Nichts").tag(TrailID?.none)
+                ForEach(network.routes.filter { $0.id != route.id }) { r in
+                    Text(r.role == .group ? "Gruppe „\(r.name)“" : "„\(r.name)“").tag(TrailID?.some(r.id))
+                }
+            }
             let ad = network.ascentDescent(of: route)
             LabeledContent("Länge", value: Format.km(network.length(of: route)))
             LabeledContent("Aufstieg / Abstieg", value: "\(Format.meters(ad.up)) / \(Format.meters(ad.down))")
@@ -201,6 +215,7 @@ struct RouteInspector: View {
                 let e = network.edge(entry.edge)
                 HStack {
                     Text("\(i + 1). \(e?.name.isEmpty == false ? e!.name : "Abschnitt")")
+                    if entry.gapBefore { Image(systemName: "scissors").help("Lücke davor: die Route geht an anderer Stelle weiter") }
                     if entry.reversed { Image(systemName: "arrow.uturn.backward").help("rückwärts begangen") }
                     Spacer()
                     if let e { Text(Format.km(network.length(of: e))).foregroundStyle(.secondary) }
