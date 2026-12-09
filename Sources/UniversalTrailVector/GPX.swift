@@ -380,11 +380,15 @@ extension TVRFile {
         }
         out.append("  </metadata>")
         var used = Set<Int>()
-        for r in routes {
+        for (ri, r) in routes.enumerated() where r.role != .group {
             out.append("  <trk><name>\(esc(strings[r.name]))</name><trkseg>")
             var first = true
-            for entry in routeEntries[r.firstEntry ..< r.firstEntry + r.entryCount] {
+            for entry in entries(route: ri) {
                 used.insert(entry.edge)
+                if entry.gapBefore { // a gap starts a new track segment
+                    out.append("  </trkseg><trkseg>")
+                    first = true
+                }
                 guard let vs0 = verts[entry.edge] else { throw TVRError("cannot decode edge \(entry.edge)") }
                 let vs = entry.reversed ? Array(vs0.reversed()) : vs0
                 for v in (first ? vs[...] : vs.dropFirst()) { out.append(point(v)) }

@@ -4,7 +4,10 @@ import Foundation
 public enum TVRFormat {
     public static let magic: [UInt8] = [0x89, 0x54, 0x56, 0x52, 0x0D, 0x0A, 0x1A, 0x0A]
     public static let versionMajor: UInt16 = 0
-    public static let versionMinor: UInt16 = 1
+    public static let versionMinor: UInt16 = 2
+    /// Draft minor versions this reader understands (SPEC.md 3.1). 0.1 has no
+    /// gaps in routes and no route roles.
+    public static let readableMinorVersions: Set<UInt16> = [1, 2]
 
     static let headerSize = 64
     static let sectionEntrySize = 32
@@ -123,6 +126,47 @@ public struct EdgeRecord: Hashable {
     public var geometryKind: UInt32 { flags & 0xF }
 }
 
+/// What a route is (SPEC.md 4.6). Stored in bits 0-3 of the route flags.
+public enum RouteRole: UInt32, CaseIterable, Hashable, Sendable {
+    /// Not stated (also used for unknown values 7 to 15 and for 0.1 files).
+    case none = 0
+    /// A complete trail; several main routes are peers.
+    case main = 1
+    /// An alternate that leaves its parent and rejoins it.
+    case detour = 2
+    /// An alternate start or end: one end on the parent, the other elsewhere.
+    case terminus = 3
+    /// A side trail to a town, trailhead, road or resupply.
+    case access = 4
+    /// A named part of the route given in `partOf`, such as a state or a stage.
+    case section = 5
+    /// A collection of routes, without entries of its own.
+    case group = 6
+
+    /// The role stored in route flags; unknown values read as `.none`.
+    public init(flags: UInt32) {
+        self = RouteRole(rawValue: flags & 0xF) ?? RouteRole.none
+    }
+
+    /// The name used in reports and JSON: "main", "detour", ... ("" for none).
+    public var name: String {
+        switch self {
+        case .none: return ""
+        case .main: return "main"
+        case .detour: return "detour"
+        case .terminus: return "terminus"
+        case .access: return "access"
+        case .section: return "section"
+        case .group: return "group"
+        }
+    }
+
+    public init?(name: String) {
+        guard let r = RouteRole.allCases.first(where: { $0.name == name && $0 != RouteRole.none }) else { return nil }
+        self = r
+    }
+}
+
 public struct RouteRecord: Hashable {
     public var id: UInt64
     public var name: Int
@@ -131,17 +175,26 @@ public struct RouteRecord: Hashable {
     public var alternateOf: Int?
     public var firstEntry: Int
     public var entryCount: Int
+    /// Index of the route this one is part of (a section's route, or a group), otherwise nil.
+    public var partOf: Int?
     public var lengthMM: UInt64
     public var ascentDM: UInt32
     public var descentDM: UInt32
+
+    public var role: RouteRole { RouteRole(flags: flags) }
+    public var entryRange: Range<Int> { firstEntry ..< firstEntry + entryCount }
 }
 
 public struct RouteEntry: Hashable {
     public var edge: Int
     public var reversed: Bool
-    public init(edge: Int, reversed: Bool = false) {
+    /// The entry does not continue where the previous one ended: the source
+    /// data has a hole there (SPEC.md 4.5). Never set on a route's first entry.
+    public var gapBefore: Bool
+    public init(edge: Int, reversed: Bool = false, gapBefore: Bool = false) {
         self.edge = edge
         self.reversed = reversed
+        self.gapBefore = gapBefore
     }
 }
 

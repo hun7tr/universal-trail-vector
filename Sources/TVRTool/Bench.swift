@@ -134,10 +134,10 @@ enum Bench {
             }
         }
         let main = net.addRoute(name: "Synthetic long trail",
-                                entries: (0 ..< copies).map { RouteEntry(edge: $0, reversed: false) })
+                                entries: (0 ..< copies).map { RouteEntry(edge: $0, reversed: false) }, role: .main)
         for (k, c) in stride(from: 4, to: copies, by: 10).enumerated() {
             net.addRoute(name: "Alternate around section \(c + 1)",
-                         entries: [RouteEntry(edge: copies + k, reversed: false)], alternateOf: main)
+                         entries: [RouteEntry(edge: copies + k, reversed: false)], alternateOf: main, role: .detour)
         }
         net.setFileTag("name", "Synthetic long trail (\(copies) copies of \(gpx.name ?? "a track"))")
         if let a = gpx.attribution { net.setFileTag("attribution", a) }

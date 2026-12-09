@@ -36,7 +36,7 @@ enum Convert {
                            went) for 50 m or more, that stretch is stored once
                            and the junction goes where they part.
                            0 joins only track ends on exactly the same point.
-      --levels 10,40,160,640,2560
+      --levels 160,640,2560
                            levels of detail: how far each may deviate from full
                            detail, in meters ("none": full detail only)
       --chunk 1024         vertices per chunk
@@ -89,7 +89,7 @@ enum Convert {
                     var levels: [Double] = []
                     for p in parts {
                         guard let v = Double(p), v.isFinite, v > (levels.last ?? 0) else {
-                            throw UsageError("--levels needs increasing numbers of meters such as 10,40,160, not \"\(text)\"")
+                            throw UsageError("--levels needs increasing numbers of meters such as 160,640,2560, not \"\(text)\"")
                         }
                         levels.append(v)
                     }

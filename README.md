@@ -5,17 +5,20 @@ long-distance trail with branches and alternates. Built for navigation apps on
 iOS and macOS, open source and community driven.
 
 - **Small:** geometry is stored as integer vectors on a fixed grid. A 57 km test
-  track shrinks from 301 KB (GPX) to 12.9 KB, including all levels of detail.
+  track shrinks from 301 KB (GPX) to 9.3 KB, including all levels of detail; the
+  4,833 km Continental Divide Trail with its 33 alternates takes 601 KB.
 - **Fast:** fixed-size tables that can be used straight from a memory-mapped
   file, and geometry in chunks, so an app decodes only what it shows.
 - **Any scale:** precomputed levels of detail let an app draw a whole
   long-distance trail at once and load full detail only around the user.
 - **Networks, not just lines:** nodes, edges and routes store alternates and
-  equal-ranking splits without forcing a hierarchy.
+  equal-ranking splits without forcing a hierarchy. Routes can say what they
+  are (main route, detour, alternate start or end, access trail, section,
+  group) and can contain gaps where the source data has holes.
 - **Ready for more:** every point on the trail has a stable position (edge +
   distance) for waypoints and community content in later versions.
 
-**Status:** draft 0.1. The format may still change incompatibly.
+**Status:** draft 0.2. The format may still change incompatibly.
 
 ## Documents
 
@@ -122,7 +125,7 @@ a lollipop loop, 100 m or more) gets a spur. Two noisy recordings of one trail
 become one edge, not a string of junctions. `--snap 0` joins only ends on
 exactly the same point. Options for GPX to `.tvr`:
 `--precision 5` (grid 10^-5 degrees, about 1 m), `--elevation-precision 0`
-(1 m), `--simplify 1` (meters, 0 keeps every point), `--levels 10,40,160,640,2560` (levels of detail in meters, `none` for
+(1 m), `--simplify 1` (meters, 0 keeps every point), `--levels 160,640,2560` (levels of detail in meters, `none` for
 full detail only), `--chunk 1024` (vertices per chunk). For `.tvr` to GPX:
 `--level N` or `--tolerance METERS`. The older forms
 `tvr convert IN.gpx OUT.tvr` and `tvr togpx IN.tvr OUT.gpx` still work.
@@ -175,7 +178,7 @@ python3 tools/prototype/test_tvr.py
 
 ## Roadmap
 
-1. Format specification: draft 0.1 done, open for review
+1. Format specification: draft 0.2 done (gaps in routes, route roles and groups, fewer levels of detail after the test with the real Continental Divide Trail), open for review
 2. Swift package: read, write, convert from and to GPX: done
 3. Command-line tool: batch convert in both directions, inspect with network report and JSON: done
 4. macOS editor: view, edit and export trails: done (apps/TrailEditor)

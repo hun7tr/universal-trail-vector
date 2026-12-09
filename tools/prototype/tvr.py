@@ -6,7 +6,7 @@ to produce test files. Pure Python standard library, not optimized for speed.
 
 Usage:
   tvr.py convert IN.gpx OUT.tvr [--precision 5] [--elevation-precision 0]
-                 [--simplify 1.0] [--levels 10,40,160,640,2560] [--chunk 1024]
+                 [--simplify 1.0] [--levels 160,640,2560] [--chunk 1024]
   tvr.py info FILE.tvr [--compare SOURCE.gpx]
   tvr.py togpx FILE.tvr OUT.gpx [--level 0]
 """
@@ -22,7 +22,8 @@ from xml.sax.saxutils import escape, quoteattr
 # Binary layout (SPEC.md sections 3 and 4)
 # --------------------------------------------------------------------------
 MAGIC = b"\x89TVR\r\n\x1a\n"
-VERSION = (0, 1)
+VERSION = (0, 2)
+READABLE_MINOR = (1, 2)  # draft versions this reader understands (SPEC.md 3.1)
 HEADER = struct.Struct("<8sHHIIbbHIIQ4iII")  # 64 bytes
 SECTION = struct.Struct("<4sIQQII")  # 32
 NODE = struct.Struct("<QiiiI")  # 24
@@ -42,6 +43,11 @@ REQUIRED = [b"STRS", b"NODE", b"EDGE", b"ROUT", b"RTEL", b"LEVL", b"CHNK", b"GEO
 NONCRITICAL = {b"TAGS"}
 FLAG_ELEVATION = 1
 KIND_FILE, KIND_NODE, KIND_EDGE, KIND_ROUTE = 0, 1, 2, 3
+# route roles (SPEC.md 4.6)
+ROLE_NONE, ROLE_MAIN, ROLE_DETOUR, ROLE_TERMINUS, ROLE_ACCESS, ROLE_SECTION, ROLE_GROUP = range(7)
+ROLE_NAMES = {ROLE_MAIN: "main", ROLE_DETOUR: "detour", ROLE_TERMINUS: "terminus", ROLE_ACCESS: "access",
+              ROLE_SECTION: "section", ROLE_GROUP: "group"}
+ENTRY_REVERSED, ENTRY_GAP = 1, 2
 MAX_SEGMENT_M = 1000.0
 
 # --------------------------------------------------------------------------
@@ -190,7 +196,7 @@ class Network:
         self.nodes = []  # [x, y, z]
         self.node_at = {}
         self.edges = []  # dict(start, end, name, pts=[(x,y,z)], tags)
-        self.routes = []  # dict(name, entries=[(edge, rev)], alternate_of, tags)
+        self.routes = []  # dict(name, entries=[(edge, rev[, gap])], alternate_of, role, part_of, tags)
         self.tags = {}
 
     # -- geometry helpers
@@ -260,13 +266,19 @@ class Network:
         self.edges.append(dict(start=s, end=e, name=name, pts=pts, tags={}))
         return len(self.edges) - 1
 
-    def add_route(self, name, entries, alternate_of=None, tags=None):
-        self.routes.append(dict(name=name, entries=list(entries), alternate_of=alternate_of,
-                                tags=dict(tags or {})))
+    def add_route(self, name, entries, alternate_of=None, tags=None, role=ROLE_NONE, part_of=None):
+        """Entries are (edge, reversed) or (edge, reversed, gap); gap=True means the entry does
+        not continue where the previous one ended (SPEC.md 4.5). A group (role 6) has no entries."""
+        ents = [(e[0], bool(e[1]), bool(e[2]) if len(e) > 2 else False) for e in entries]
+        assert 0 <= role <= 15, role
+        assert (role == ROLE_GROUP) == (not ents), "a group has no entries, every other route has some"
+        assert not ents or not ents[0][2], "the first entry of a route cannot have a gap"
+        self.routes.append(dict(name=name, entries=ents, alternate_of=alternate_of, role=role,
+                                part_of=part_of, tags=dict(tags or {})))
         return len(self.routes) - 1
 
     # -- serialization
-    def write(self, path, levels_m=(10, 40, 160, 640, 2560), chunk=1024, simplify_m=1.0,
+    def write(self, path, levels_m=(160, 640, 2560), chunk=1024, simplify_m=1.0,
               ascent_threshold_m=5.0):
         assert 2 <= chunk <= 65536
         strings, string_index = [""], {"": 0}
@@ -368,16 +380,18 @@ class Network:
         for r in self.routes:
             first = len(rtel)
             length = up = down = 0
-            for ei, rev in r["entries"]:
-                rtel.append((ei << 1) | (1 if rev else 0))
+            for ei, rev, gap in r["entries"]:
+                rtel.append((ei << 2) | (ENTRY_GAP if gap else 0) | (ENTRY_REVERSED if rev else 0))
                 length += rnd(cum[ei][-1] * 1000)
                 a, d = edge_ad[ei]
                 up, down = (up + d, down + a) if rev else (up + a, down + d)
             rid = stable_id(b"route", r["name"].encode(),
-                            b"".join(struct.pack("<QB", edge_ids[ei], rev) for ei, rev in r["entries"]),
+                            b"".join(struct.pack("<QB", edge_ids[ei], (2 if gap else 0) | (1 if rev else 0))
+                                     for ei, rev, gap in r["entries"]),
                             taken=taken_r)
             alt = 0 if r["alternate_of"] is None else r["alternate_of"] + 1
-            rout_tab += ROUT.pack(rid, sidx(r["name"]), 0, alt, first, len(r["entries"]), 0,
+            part = 0 if r["part_of"] is None else r["part_of"] + 1
+            rout_tab += ROUT.pack(rid, sidx(r["name"]), r["role"], alt, first, len(r["entries"]), part,
                                   length, up, down)
         rtel_tab = b"".join(RTEL.pack(v) for v in rtel)
         levl_tab = b""
@@ -561,6 +575,8 @@ class Tvr:
             raise TvrError("header CRC mismatch")
         if not (5 <= p <= 7 and 0 <= q <= 2):
             raise TvrError("precision out of range")
+        if vmaj == 0 and vmin not in READABLE_MINOR:
+            raise TvrError(f"unsupported draft version 0.{vmin}")
         self.version = (vmaj, vmin)
         self.has_z = bool(flags & FLAG_ELEVATION)
         self.p, self.q = p, q
@@ -615,10 +631,25 @@ class Tvr:
         self.nodes = recs(b"NODE")
         self.edges = recs(b"EDGE")
         self.routes = recs(b"ROUT")
-        self.rtel = [r[0] for r in recs(b"RTEL")]
+        # (edge index, reversed, gap before) per RTEL entry; 0.1 had no gap bit
+        if vmin == 1:
+            self.entries = [(v >> 1, v & 1, False) for (v,) in recs(b"RTEL")]
+        else:
+            self.entries = [(v >> 2, v & ENTRY_REVERSED, bool(v & ENTRY_GAP)) for (v,) in recs(b"RTEL")]
         self.levels = recs(b"LEVL")
         self.chunks = recs(b"CHNK")
         self.geom = self.sections[b"GEOM"][0]
+
+    def role(self, r):
+        """Route role (SPEC 4.6); 0.1 files and unknown values give ROLE_NONE."""
+        role = r[2] & 0xF if self.version[1] >= 2 else ROLE_NONE
+        return role if role <= ROLE_GROUP else ROLE_NONE
+
+    def part_of(self, r):
+        return r[6] - 1 if self.version[1] >= 2 and r[6] else None
+
+    def route_entries(self, r):
+        return self.entries[r[4]:r[4] + r[5]]
 
     def s(self, i):
         if i >= len(self.strings):
@@ -767,29 +798,44 @@ class Tvr:
                 if abs(rnd(cum0[c[2]][i0] * 1000) - c[9]) > 1:
                     raise TvrError(f"chunk {ci}: start_mm {c[9]} != {cum0[c[2]][i0] * 1000:.0f}")
         # routes
+        n = len(self.routes)
         for ri, r in enumerate(self.routes):
             first, cnt = r[4], r[5]
-            if cnt < 1 or first + cnt > len(self.rtel):
+            if self.version[1] >= 2 and r[2] & ~0xF:
+                raise TvrError(f"route {ri}: unknown flag bits")
+            if self.version[1] < 2 and (r[2] or r[6]):
+                raise TvrError(f"route {ri}: flags and reserved must be 0 in version 0.1")
+            group = self.role(r) == ROLE_GROUP
+            if first + cnt > len(self.entries):
                 raise TvrError(f"route {ri}: bad entry range")
+            if group:
+                if cnt or r[7] or r[8] or r[9]:
+                    raise TvrError(f"route {ri}: a group has no entries, length, ascent or descent")
+            elif cnt < 1:
+                raise TvrError(f"route {ri}: no entries")
             prev_end, total = None, 0
-            for v in self.rtel[first:first + cnt]:
-                ei, rev = v >> 1, v & 1
+            for k, (ei, rev, gap) in enumerate(self.route_entries(r)):
                 if ei >= len(self.edges):
                     raise TvrError(f"route {ri}: edge index out of range")
+                if gap and k == 0:
+                    raise TvrError(f"route {ri}: first entry has a gap")
                 e = self.edges[ei]
                 s, t = (e[2], e[1]) if rev else (e[1], e[2])
-                if prev_end is not None and s != prev_end:
+                if prev_end is not None and not gap and s != prev_end:
                     raise TvrError(f"route {ri}: entries do not connect")
                 prev_end = t
                 total += e[5]
             if total != r[7]:
                 raise TvrError(f"route {ri}: length_mm {r[7]} != {total}")
-            seen, k = set(), ri
-            while self.routes[k][3]:
-                k = self.routes[k][3] - 1
-                if k >= len(self.routes) or k in seen or k == ri:
-                    raise TvrError(f"route {ri}: alternate_of cycle or out of range")
-                seen.add(k)
+            for field, what in ((3, "alternate_of"), (6, "part_of")):
+                seen, k = {ri}, ri
+                while self.routes[k][field]:
+                    k = self.routes[k][field] - 1
+                    if k >= n or k in seen:
+                        raise TvrError(f"route {ri}: {what} cycle or out of range")
+                    seen.add(k)
+            if r[3] and self.role(self.routes[r[3] - 1]) == ROLE_GROUP:
+                self.warnings.append(f"route {ri}: alternate of a group")
             self.s(r[1])
         return levels, maps, cum0
 
@@ -808,9 +854,17 @@ def info(args):
         print(f"  {typ.decode()}  {len(data):8,} bytes  {count:6} records  {'critical' if flags & 1 else ''}")
     print(f"network: {len(t.nodes)} nodes, {len(t.edges)} edges, {len(t.routes)} routes")
     for ri, r in enumerate(t.routes):
-        alt = f", alternate of route {r[3] - 1}" if r[3] else ""
+        role = ROLE_NAMES.get(t.role(r), "")
+        extra = f" {role}" if role else ""
+        extra += f", alternate of route {r[3] - 1}" if r[3] else ""
+        extra += f", part of route {t.part_of(r)}" if t.part_of(r) is not None else ""
+        if t.role(r) == ROLE_GROUP:
+            print(f"  route {ri} {t.s(r[1])!r}:{extra}")
+            continue
+        gaps = sum(1 for e in t.route_entries(r) if e[2])
+        extra += f", {gaps} gap{'s' if gaps != 1 else ''}" if gaps else ""
         print(f"  route {ri} {t.s(r[1])!r}: {r[5]} edges, {r[7] / 1e6:.2f} km, "
-              f"+{r[8] / 10:.0f} m / -{r[9] / 10:.0f} m{alt}")
+              f"+{r[8] / 10:.0f} m / -{r[9] / 10:.0f} m{extra}")
     print("levels:")
     for li, lv in enumerate(t.levels):
         nv = sum(len(v) for v in levels[li])
@@ -883,11 +937,15 @@ def togpx(args):
     out.append("  </metadata>")
     used = set()
     for r in t.routes:
+        if t.role(r) == ROLE_GROUP:
+            continue
         out.append(f"  <trk><name>{escape(t.s(r[1]))}</name><trkseg>")
         first = True
-        for v in t.rtel[r[4]:r[4] + r[5]]:
-            ei, rev = v >> 1, v & 1
+        for ei, rev, gap in t.route_entries(r):
             used.add(ei)
+            if gap:  # a gap starts a new track segment (SPEC 4.5)
+                out.append("  </trkseg><trkseg>")
+                first = True
             vs = verts[ei][::-1] if rev else verts[ei]
             for p in (vs if first else vs[1:]):
                 out.append("    " + fmt(p))
@@ -913,7 +971,7 @@ def main(argv=None):
     c.add_argument("--precision", type=int, default=5)
     c.add_argument("--elevation-precision", type=int, default=0)
     c.add_argument("--simplify", type=float, default=1.0, help="level-0 tolerance in meters, 0 = keep all")
-    c.add_argument("--levels", default="10,40,160,640,2560", help="LOD tolerances in meters")
+    c.add_argument("--levels", default="160,640,2560", help="LOD tolerances in meters")
     c.add_argument("--chunk", type=int, default=1024, help="max vertices per chunk")
     c.set_defaults(func=convert)
     i = sub.add_parser("info", help="validate and describe a .tvr file")

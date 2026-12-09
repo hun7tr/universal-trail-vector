@@ -173,13 +173,23 @@ enum Inspect {
             var rows = [["#", "name", "edges", "length", "ascent", "descent", "junctions", ""]]
             for route in shown {
                 var notes: [String] = []
+                if let role = route.role { notes.append(role) }
                 if let p = route.alternateOf {
                     notes.append("alternate of \(p)")
-                    if route.joinsParent == false { notes.append("NOT joined to it at both ends") }
+                    // A terminus or access route is not meant to rejoin its parent.
+                    if route.joinsParent == false, route.role != "terminus", route.role != "access" {
+                        notes.append("NOT joined to it at both ends")
+                    }
                 }
                 if !route.alternates.isEmpty {
                     notes.append("alternates: " + route.alternates.map(String.init).joined(separator: ", "))
                 }
+                if let p = route.partOf { notes.append("part of \(p)") }
+                if !route.parts.isEmpty {
+                    notes.append((route.role == "group" ? "routes: " : "sections: ")
+                        + route.parts.map(String.init).joined(separator: ", "))
+                }
+                if route.gaps > 0 { notes.append(Text.plural(route.gaps, "gap")) }
                 if route.loop { notes.append("loop") }
                 rows.append(["\(route.index)", route.name.isEmpty ? "(no name)" : route.name, Text.grouped(route.edges),
                              Text.distance(route.lengthKm * 1000), signed(route.ascentM, "+"), signed(route.descentM, "-"),

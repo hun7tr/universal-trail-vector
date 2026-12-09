@@ -65,14 +65,14 @@ final class EditorCoreTests: XCTestCase {
         let res = try codec.readTVR(data)
         XCTAssertEqual(res.network.edges.count, 4)
         XCTAssertEqual(res.network.routes.count, 1)
-        XCTAssertEqual(res.info.levels.map(\.vertexCount), [2113, 598, 194, 63, 18, 8])
-        XCTAssertEqual(res.options.levelTolerances, [10, 40, 160, 640, 2560])
+        XCTAssertEqual(res.info.levels.map(\.vertexCount), [2113, 63, 18, 8])
+        XCTAssertEqual(res.options.levelTolerances, [160, 640, 2560])
         XCTAssertEqual(res.network.problems(), [])
 
         // writing it again with the file's own settings gives the same levels and size
         let again = try codec.writeTVR(res.network, options: res.options)
         let res2 = try codec.readTVR(again)
-        XCTAssertEqual(res2.info.levels.map(\.vertexCount), [2113, 598, 194, 63, 18, 8])
+        XCTAssertEqual(res2.info.levels.map(\.vertexCount), [2113, 63, 18, 8])
         XCTAssertEqual(res2.network.edges.map(\.id), res.network.edges.map(\.id))
         XCTAssertEqual(res2.network.edges.map(\.points), res.network.edges.map(\.points))
         XCTAssertEqual(again.count, data.count)
@@ -214,6 +214,47 @@ final class EditorCoreTests: XCTestCase {
         let back = try codec.readTVR(data).network
         XCTAssertEqual(back.routes[1].alternateOf, back.routes[0].id)
         try export(data, "teton-with-alternate.tvr")
+    }
+
+    func testGapsRolesAndGroups() throws {
+        var net = try teton()
+        let main = net.routes[0].id
+        let e = net.edges.map(\.id)
+        try net.setRole(main, to: .main)
+        let group = net.addGroup(name: "Etappen")
+        // day 1, then a gap, then day 3: the route continues elsewhere
+        let partial: TrailID = 0x77
+        net.routes.append(TrailRoute(id: partial, name: "Tag 1 und 3",
+                                     entries: [RouteEntry(edge: e[0]), RouteEntry(edge: e[2], gapBefore: true)],
+                                     role: .section, partOf: main))
+        XCTAssertEqual(net.problems(), [])
+        XCTAssertEqual(net.pieces(of: net.route(partial)!).count, 2)
+        XCTAssertThrowsError(try net.setRole(group, to: .main))
+        XCTAssertThrowsError(try net.extendRoute(group, with: e[0]))
+        XCTAssertThrowsError(try net.setPartOf(main, of: partial)) // would be part of itself
+
+        let data = try codec.writeTVR(net, options: TVRWriteOptions())
+        try export(data, "teton-gaps-roles.tvr")
+        let back = try codec.readTVR(data).network
+        XCTAssertEqual(back.routes.map(\.role), [.main, .group, .section])
+        XCTAssertEqual(back.routes.map(\.partOf), [nil, nil, main])
+        XCTAssertEqual(back.route(partial)?.entries.map(\.gapBefore), [false, true])
+        XCTAssertEqual(try codec.writeTVR(back, options: TVRWriteOptions()), data)
+
+        let gpx = String(decoding: try codec.exportGPX(net), as: UTF8.self)
+        XCTAssertEqual(gpx.components(separatedBy: "<trkseg>").count - 1, 3) // main, and the partial route in two pieces
+        XCTAssertFalse(gpx.contains("<name>Etappen</name>"))
+
+        // editing keeps the gap where it belongs
+        let day3 = net.edge(e[2])!
+        let (a, _) = try net.splitEdge(e[2], at: day3.points.count / 2)
+        XCTAssertEqual(net.route(partial)?.entries.map(\.gapBefore), [false, true, false])
+        XCTAssertEqual(net.route(partial)?.entries[1].edge, a)
+        try net.removeFromRouteEnd(partial, edge: e[0])
+        XCTAssertEqual(net.route(partial)?.entries.first?.gapBefore, false)
+        XCTAssertEqual(net.problems(), [])
+        try net.deleteRoute(main)
+        XCTAssertNil(net.route(partial)?.partOf)
     }
 
     func testLOD() throws {
