@@ -65,7 +65,7 @@ final class ToolTests: XCTestCase {
     func testHelpVersionAndUnknownCommand() {
         let version = tvr("--version")
         XCTAssertEqual(version.status, 0)
-        XCTAssertTrue(version.output.out.contains("file format 0.1"), version.output.out)
+        XCTAssertTrue(version.output.out.contains("file format 0.2"), version.output.out)
 
         let help = tvr("convert", "--help")
         XCTAssertEqual(help.status, 0)
@@ -343,7 +343,7 @@ final class ToolTests: XCTestCase {
         XCTAssertEqual(report.junctions.first?.edges, 4)
         XCTAssertEqual(report.junctions.first?.routes, [0, 1, 2, 4])
         XCTAssertEqual(report.junctions.first?.position, Position(longitude: j.0, latitude: j.1))
-        XCTAssertEqual(report.routes[0].alternates, [1])
+        XCTAssertEqual(report.routes[0].alternates, [1, 4])
         XCTAssertEqual(report.routes[1].alternateOf, 0)
         XCTAssertEqual(report.routes[1].joinsParent, true)
         XCTAssertEqual(report.routes[0].junctions, 1)
