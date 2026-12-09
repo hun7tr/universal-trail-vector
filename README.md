@@ -110,9 +110,14 @@ file) and converts several files at the same time (`--jobs`). Each output
 gets the name of its input and goes next to it, or into `--out-dir`, keeping
 sub-folders. Every `.tvr` file is read back and checked against the
 specification before it is written, and one broken file does not stop the
-others. Options for GPX to `.tvr`: `--precision 5` (grid 10^-5 degrees, about
-1 m), `--elevation-precision 0` (1 m), `--simplify 1` (meters, 0 keeps every
-point), `--levels 10,40,160,640,2560` (levels of detail in meters, `none` for
+others. GPX has no junctions: a side trail or an alternate is a track of its own
+whose end lies on or next to another track, usually in its middle. `convert`
+joins such tracks: a track end within `--snap 10` meters of another track (or
+of a distant part of its own track) is moved onto it, and that track is split
+there, so both share a node. `--snap 0` joins only ends on exactly the same
+point; tracks that only cross are not joined. Options for GPX to `.tvr`:
+`--precision 5` (grid 10^-5 degrees, about 1 m), `--elevation-precision 0`
+(1 m), `--simplify 1` (meters, 0 keeps every point), `--levels 10,40,160,640,2560` (levels of detail in meters, `none` for
 full detail only), `--chunk 1024` (vertices per chunk). For `.tvr` to GPX:
 `--level N` or `--tolerance METERS`. The older forms
 `tvr convert IN.gpx OUT.tvr` and `tvr togpx IN.tvr OUT.gpx` still work.

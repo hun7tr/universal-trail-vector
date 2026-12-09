@@ -241,8 +241,9 @@ enum Inspect {
 
         var notes: [String] = []
         if n.pieces > 1 {
-            notes.append("The trail falls apart into \(n.pieces) pieces that do not touch. Lines only connect "
-                + "where their end points fall on the same grid position.")
+            notes.append("The trail falls apart into \(n.pieces) pieces that do not touch. When converting GPX, "
+                + "a track joins another one only where its end comes within the snap distance "
+                + "(tvr convert --snap, default \(Text.meters(Convert.defaultSnapMeters))).")
         }
         if n.edgesWithoutRoute > 0 {
             notes.append("\(Text.plural(n.edgesWithoutRoute, "edge")) belong\(n.edgesWithoutRoute == 1 ? "s" : "") "
