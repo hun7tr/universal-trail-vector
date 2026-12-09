@@ -8,14 +8,16 @@ import Foundation
 /// `tolerance` meters of another line, or of a distant part of its own line,
 /// onto that line and cuts the line there, so that both share a node.
 ///
-/// Rules, in order, for each line end (line 0 start, line 0 end, line 1
-/// start, ...):
-/// 1. If another line end or an earlier cut lies within the tolerance, the
-///    end moves onto the nearest of them.
-/// 2. Otherwise, if a line passes within the tolerance, the end moves onto the
-///    nearest point of that line. That point becomes a cut; it moves to a
-///    vertex or an earlier cut of that line within `mergeRadius`, so that no
+/// For each line end, in order (line 0 start, line 0 end, line 1 start, ...):
+/// 1. Find the nearest point of any line within the tolerance (its own line
+///    only where it is at least `4 × tolerance` away along the line).
+/// 2. If an end of that line or an earlier cut on it lies within the
+///    tolerance of the line end, the end moves there: ends that meet near a
+///    trail share one junction.
+/// 3. Otherwise the end moves to that point, which becomes a cut of the line;
+///    a vertex within `mergeRadius` is used instead of a new point, so that no
 ///    tiny edges appear.
+/// A line no shorter than its own tolerance never gets both ends on one node.
 /// Lines that only cross each other are not cut.
 struct LineJoiner {
     typealias Point = TrailNetwork.Point
@@ -162,8 +164,8 @@ struct LineJoiner {
         let p = lines[li][vertex]
         let otherEnd = lines[li][atEnd ? 0 : count - 1]
         let length = along[li][count - 1]
-        // Only parts of its own line at least this far away along the line count.
         let tolerance = self.tolerance, mergeRadius = self.mergeRadius
+        // Of its own line, only parts at least this far away along the line count.
         let ownGap = max(4 * tolerance, 20.0)
         let here = atEnd ? length : 0.0
         let scale = Geodesy.metersPerDegree(latitude: p.latitude)
@@ -180,40 +182,17 @@ struct LineJoiner {
             return (o.x * o.x + o.y * o.y).squareRoot() <= mergeRadius
         }
 
-        // 1. The nearest line end or earlier cut.
-        var bestNode: (point: Point, distance: Double)?
-        func consider(_ q: Point, _ d: Double) {
-            if d <= tolerance, d < (bestNode?.distance ?? .infinity), !collapses(q) { bestNode = (q, d) }
-        }
-        for lj in lines.indices where lineBoxes[lj].near(p, rLon: rLon, rLat: rLat) {
-            let line = lines[lj]
-            for (k, q) in [(0, line[0]), (line.count - 1, line[line.count - 1])] {
-                if lj == li {
-                    if k == vertex { continue }
-                    if length < ownGap { continue }
-                }
-                consider(q, distance(q))
-            }
-            for cut in cuts[lj] {
-                if lj == li, abs(cut.along - here) < ownGap { continue }
-                consider(cut.point, distance(cut.point))
-            }
-        }
-        if let node = bestNode {
-            if node.distance > 0 { movedEnds += 1 }
-            lines[li][vertex] = node.point
-            return
-        }
-
-        // 2. The nearest point on a line.
+        // The nearest point of any line, including the ends of lines. Ends of
+        // other lines are only targets as part of their line, so that two ends
+        // next to a trail both join the trail rather than each other.
         var hit: (line: Int, segment: Int, t: Double, distance: Double)?
         for lj in lines.indices where lineBoxes[lj].near(p, rLon: rLon, rLat: rLat) {
             let line = lines[lj]
             for b in blocks[lj] where b.near(p, rLon: rLon, rLat: rLat) {
                 for s in b.firstSegment ..< b.endSegment {
                     if lj == li {
-                        let nearEnd = atEnd ? along[li][s + 1] > length - ownGap : along[li][s] < ownGap
-                        if nearEnd { continue }
+                        let nearHere = atEnd ? along[li][s + 1] > length - ownGap : along[li][s] < ownGap
+                        if nearHere { continue }
                     }
                     let a = Self.offset(line[s], from: p, scale), c = Self.offset(line[s + 1], from: p, scale)
                     let dx = c.x - a.x, dy = c.y - a.y
@@ -229,26 +208,48 @@ struct LineJoiner {
         }
         guard let hit else { return }
 
-        // Move the cut onto a vertex, a line end or an earlier cut nearby.
-        let line = lines[hit.line]
-        let lineAlong = along[hit.line]
+        let lj = hit.line
+        let line = lines[lj]
+        let lineAlong = along[lj]
         let s = hit.segment
         let position = lineAlong[s] + hit.t * (lineAlong[s + 1] - lineAlong[s])
-        var target: Point
-        var newCut: Cut?
-        if let earlier = cuts[hit.line].first(where: { abs($0.along - position) <= mergeRadius }) {
-            target = earlier.point
-        } else if position - lineAlong[s] <= mergeRadius || lineAlong[s + 1] - position <= mergeRadius {
-            let k = position - lineAlong[s] <= lineAlong[s + 1] - position ? s : s + 1
-            target = line[k]
-            if k > 0, k < line.count - 1 { newCut = Cut(segment: k, t: 0, point: target, along: lineAlong[k]) }
-        } else {
-            target = Self.interpolate(line[s], line[s + 1], hit.t)
-            newCut = Cut(segment: s, t: hit.t, point: target, along: position)
+
+        // A node already on that line nearby: one of its ends or an earlier cut.
+        var nodes: [(point: Point, along: Double)] = []
+        for (k, a) in [(0, 0.0), (line.count - 1, lineAlong[line.count - 1])] {
+            if lj == li, k == vertex || length < ownGap { continue }
+            nodes.append((line[k], a))
         }
-        if collapses(target) { return }
-        if let newCut { cuts[hit.line].append(newCut) }
+        for cut in cuts[lj] where !(lj == li && abs(cut.along - here) < ownGap) {
+            nodes.append((cut.point, cut.along))
+        }
+        var target: Point?
+        var gap = Double.infinity
+        for node in nodes where distance(node.point) <= tolerance && abs(node.along - position) < gap {
+            if collapses(node.point) { continue }
+            target = node.point
+            gap = abs(node.along - position)
+        }
+
+        var newCut: Cut?
+        if target == nil {
+            // A vertex within the merge radius, or a new point on the segment.
+            let k = position - lineAlong[s] <= lineAlong[s + 1] - position ? s : s + 1
+            if abs(lineAlong[k] - position) <= mergeRadius {
+                if k > 0, k < line.count - 1 { newCut = Cut(segment: k, t: 0, point: line[k], along: lineAlong[k]) }
+                target = line[k]
+            } else {
+                let q = Self.interpolate(line[s], line[s + 1], hit.t)
+                newCut = Cut(segment: s, t: hit.t, point: q, along: position)
+                target = q
+            }
+        }
+        guard let target, !collapses(target) else { return }
+        if let newCut { cuts[lj].append(newCut) }
         if distance(target) > 0 || newCut != nil { movedEnds += 1 }
         lines[li][vertex] = target
+        // Keep the search boxes around the moved end.
+        blocks[li][atEnd ? blocks[li].count - 1 : 0].add(target)
+        lineBoxes[li].add(target)
     }
 }
