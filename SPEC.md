@@ -153,8 +153,9 @@ data source, with license and attribution (4.10).
 
 Map layers usually cover a corridor along the trail, for example 1 km on each
 side; cells and features outside it are simply absent. The map is stored in
-non-critical sections: a reader that knows only the trail ignores it, and the
-trail sections are the same with or without a map.
+non-critical sections: a reader that knows only the trail ignores it. Apart
+from the junction nodes below, the trail sections are the same with or
+without a map.
 
 Places where another path meets the trail are part of the trail network
 itself: they are nodes, tagged with the name of the side path (4.2), so that
@@ -927,7 +928,13 @@ corridor of 1 km on each side (section 10):
 - **Junctions**: where a path of a map layer meets or crosses the trail
   (within about 25 m), split the trail edge so that the junction becomes a
   node, and tag it with `junction` and `branch` (4.2). A path that runs along
-  the trail for most of its length is the trail itself, not a side path.
+  the trail for most of its length is the trail itself, not a side path. The
+  reference tool (`tvr map`) counts a path or road (codes 200 to 219) whose end
+  lies within 25 m of the trail or that crosses it, skips paths that run
+  within 20 m of the trail for more than 60 % of their length, merges
+  junctions closer than 40 m, and uses an existing node instead of splitting
+  when one is within 10 m along the trail. The new edges get ids derived from
+  their geometry (8.3).
 - **Trailheads**: OpenStreetMap marks them as `highway=trailhead`. Where
   there are none, path ends close to a road or a parking lot are good
   candidates.

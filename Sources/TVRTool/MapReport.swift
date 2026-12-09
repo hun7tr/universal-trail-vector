@@ -90,7 +90,7 @@ enum MapReports {
                 detail = "\(Text.meters(c)) cells"
                 if let s = l.stepM { detail += ", \(Text.meters(s)) steps" }
                 if l.kind == "classes" { detail += ", \(Text.plural(l.classes.count, "class", "classes"))" }
-            } else if let t = l.tolerancesM {
+            } else if let t = l.tolerancesM, l.kind != "points" {
                 detail = t.map { Text.meters($0) }.joined(separator: " / ")
             }
             let unit = l.cellM != nil ? "cell" : "feature"

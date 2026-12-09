@@ -342,4 +342,73 @@ final class MapTests: XCTestCase {
         XCTAssertThrowsError(try damaged.decodeRasterTile(0))
         XCTAssertThrowsError(try damaged.validateMap())
     }
+
+    // MARK: Junctions
+
+    func testLoadingAFileAndWritingItAgainGivesTheSameBytes() throws {
+        let file = try TVRFile(contentsOf: tetonTVR)
+        let net = try TrailNetwork(file: file)
+        XCTAssertEqual(net.edges.count, file.edges.count)
+        XCTAssert(try net.serialize(options: file.writeOptions) == file.data)
+    }
+
+    func testJunctionsWithSidePathsSplitTheTrail() throws {
+        let net = try TrailNetwork()
+        let a = try net.addNode((-110.80, 43.70, 2000))
+        let b = try net.addNode((-110.78, 43.70, 2100))
+        let trail = try net.addEdge([(-110.80, 43.70, 2000), (-110.79, 43.70, 2040), (-110.78, 43.70, 2100)],
+                                    from: a, to: b, name: "Crest")
+        net.addRoute(name: "North", entries: [RouteEntry(edge: trail)])
+        net.addRoute(name: "South", entries: [RouteEntry(edge: trail, reversed: true)])
+        let before = try TVRFile(data: try net.serialize())
+        let paths = [
+            SidePath(name: "Alpha Trail", points: [(-110.795, 43.7001), (-110.795, 43.705)]), // ends 11 m off
+            SidePath(name: "Beta Road", points: [(-110.785, 43.699), (-110.785, 43.701)]), // crosses
+            SidePath(name: "Crest", points: [(-110.799, 43.70005), (-110.796, 43.70005)]), // the trail itself
+            SidePath(name: "Far", points: [(-110.79, 43.72), (-110.79, 43.73)]),
+            SidePath(name: "", points: [(-110.79995, 43.7001), (-110.79995, 43.71)]), // 4 m from the start node
+            SidePath(name: "Beta Road", points: [(-110.7851, 43.70005), (-110.7851, 43.702)]), // same junction
+        ]
+        let found = try net.addJunctions(paths)
+        XCTAssertEqual(found.map(\.names), [["Alpha Trail"], ["Beta Road"], []])
+        XCTAssertEqual(found.map(\.split), [true, true, false])
+        XCTAssertEqual(found[2].node, a)
+        XCTAssertEqual(net.nodes.count, 4)
+        XCTAssertEqual(net.edges.count, 3)
+        XCTAssertEqual(net.routes[0].entries, [RouteEntry(edge: 0), RouteEntry(edge: 2), RouteEntry(edge: 1)])
+        XCTAssertEqual(net.routes[1].entries, [RouteEntry(edge: 1, reversed: true), RouteEntry(edge: 2, reversed: true),
+                                               RouteEntry(edge: 0, reversed: true)])
+        let alpha = net.nodes[found[0].node]
+        XCTAssertEqual(alpha.position, GridPoint(x: -11_079_500, y: 4_370_000, z: 2020))
+        XCTAssertEqual(alpha.tags.map { "\($0.key)=\($0.value)" }, ["junction=yes", "branch=Alpha Trail"])
+        XCTAssertEqual(net.nodes[a].tags.map { "\($0.key)=\($0.value)" }, ["junction=yes"])
+
+        let after = try TVRFile(data: try net.serialize())
+        _ = try after.validate()
+        XCTAssertEqual(Double(after.routes[0].lengthMM), Double(before.routes[0].lengthMM), accuracy: 1000)
+        XCTAssertEqual(after.tags(.node, index: found[1].node).first { $0.key == "branch" }?.value, "Beta Road")
+
+        // Running it again finds the same places and adds nothing.
+        let again = try net.addJunctions(paths)
+        XCTAssertEqual(again.map(\.split), [false, false, false])
+        XCTAssertEqual(net.edges.count, 3)
+        XCTAssertEqual(net.nodes[found[0].node].tags.count, 2)
+    }
+
+    func testJunctionsOfTheSampleMap() throws {
+        let file = try TVRFile(contentsOf: tetonTVR)
+        let map = try MapData(manifest: mapSample.appendingPathComponent("manifest.json"))
+        XCTAssertFalse(map.sidePaths.isEmpty)
+        let net = try TrailNetwork(file: file)
+        let found = try net.addJunctions(map.sidePaths)
+        XCTAssertFalse(found.isEmpty)
+        let out = try TVRFile(data: try map.attach(to: try net.serialize(options: file.writeOptions)))
+        _ = try out.validate()
+        XCTAssertEqual(try out.validateMap().count, 7)
+        for j in found {
+            XCTAssert(out.tags(.node, index: j.node).contains { $0.key == "junction" && $0.value == "yes" })
+        }
+        let length = { (f: TVRFile) in f.edges.reduce(0.0) { $0 + Double($1.lengthMM) / 1000 } }
+        XCTAssertEqual(length(out), length(file), accuracy: Double(2 * found.count))
+    }
 }

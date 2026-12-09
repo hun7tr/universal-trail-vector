@@ -102,6 +102,9 @@ enum Inspect {
             report.error = "\(error)"
         }
         report.tvr = Reports.tvr(file, geometry: geometry)
+        report.tvr?.network.sidePathJunctions = file.nodes.indices.filter { n in
+            file.tags(.node, index: n).contains { $0.key == "junction" && $0.value == "yes" }
+        }.count
         if file.map != nil {
             var layers: [TVRFile.MapLayerSummary]?
             do {
@@ -181,6 +184,9 @@ enum Inspect {
         out.append("  \(Text.plural(n.junctions, "junction")) (3 or more edges meet), "
             + "\(Text.plural(n.openEnds, "open end")), "
             + (n.pieces == 1 ? "all connected" : "\(n.pieces) separate pieces"))
+        if n.sidePathJunctions > 0 {
+            out.append("  \(Text.plural(n.sidePathJunctions, "junction")) with side paths (nodes tagged junction=yes)")
+        }
 
         if !t.routes.isEmpty {
             out.append("")

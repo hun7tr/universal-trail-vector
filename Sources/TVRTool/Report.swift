@@ -85,6 +85,8 @@ struct TVRReport: Codable {
     }
 
     struct Network: Codable {
+        /// Nodes tagged junction=yes: where paths of the map meet the trail.
+        var sidePathJunctions: Int = 0
         var nodes: Int
         var edges: Int
         var routes: Int

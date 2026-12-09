@@ -40,8 +40,10 @@ jobs:
           head -c 600 /tmp/batch/report.json
       - name: Map layers, compared with the prototype's file
         run: |
-          .build/release/tvr map testdata/teton-crest-trail.tvr testdata/map-sample/manifest.json -o /tmp/string-lake.tvr
+          .build/release/tvr map testdata/teton-crest-trail.tvr testdata/map-sample/manifest.json -o /tmp/string-lake.tvr --junctions 0
           cmp /tmp/string-lake.tvr testdata/map-sample/string-lake.tvr
+          .build/release/tvr map testdata/teton-crest-trail.tvr testdata/map-sample/manifest.json -o /tmp/junctions.tvr
+          .build/release/tvr inspect /tmp/junctions.tvr --all | head -40
           .build/release/tvr inspect testdata/teton-crest-trail-map.tvr
       - name: Benchmark with a synthetic 5,000 km trail
         run: |

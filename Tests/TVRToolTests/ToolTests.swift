@@ -403,7 +403,9 @@ final class ToolTests: XCTestCase {
 
     func testMapCommandWritesWhatThePrototypeWrites() throws {
         let out = try path("maps/string-lake.tvr")
-        let r = tvr("map", tetonTVR.path, mapSample.appendingPathComponent("manifest.json").path, "-o", out)
+        // Without junctions the trail stays as it is, as in the prototype.
+        let r = tvr("map", tetonTVR.path, mapSample.appendingPathComponent("manifest.json").path, "-o", out,
+                    "--junctions", "0")
         XCTAssertEqual(r.status, 0, r.output.err)
         XCTAssertTrue(r.output.out.contains("7 layers"), r.output.out)
         let written = try Data(contentsOf: URL(fileURLWithPath: out))
@@ -420,10 +422,18 @@ final class ToolTests: XCTestCase {
             }
         }
 
-        // The older form with the output as third argument, and replacing a map.
+        // The older form with the output as third argument, replacing a map, and
+        // junctions with the paths of the map (on by default).
         let again = try path("maps/again.tvr")
-        XCTAssertEqual(tvr("map", out, mapSample.appendingPathComponent("manifest.json").path, again).status, 0)
-        XCTAssertEqual(try TVRFile(contentsOf: URL(fileURLWithPath: again)).map?.layers.count, 7)
+        let j = tvr("map", out, mapSample.appendingPathComponent("manifest.json").path, again)
+        XCTAssertEqual(j.status, 0, j.output.err)
+        XCTAssertTrue(j.output.out.contains("with paths and roads of the map"), j.output.out)
+        let withJunctions = try TVRFile(contentsOf: URL(fileURLWithPath: again))
+        XCTAssertEqual(withJunctions.map?.layers.count, 7)
+        XCTAssertGreaterThan(withJunctions.nodes.count, reference.nodes.count)
+        let inspected = tvr("inspect", again)
+        XCTAssertEqual(inspected.status, 0, inspected.output.out)
+        XCTAssertTrue(inspected.output.out.contains("with side paths (nodes tagged junction=yes)"), inspected.output.out)
 
         XCTAssertEqual(tvr("map", tetonTVR.path, mapSample.appendingPathComponent("manifest.json").path).status, 2)
         XCTAssertEqual(tvr("map", tetonTVR.path).status, 2)
