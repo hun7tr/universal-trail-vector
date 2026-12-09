@@ -9,9 +9,11 @@ Usage:
                  [--simplify 1.0] [--levels 160,640,2560] [--chunk 1024]
   tvr.py info FILE.tvr [--compare SOURCE.gpx]
   tvr.py togpx FILE.tvr OUT.gpx [--level 0]
+  tvr.py map FILE.tvr MANIFEST.json OUT.tvr   (add map layers, see tvrmap.py)
 """
 import argparse
 import math
+import os
 import struct
 import sys
 import xml.etree.ElementTree as ET
@@ -40,7 +42,9 @@ for _s, _n in ((HEADER, 64), (SECTION, 32), (NODE, 24), (EDGE, 64), (ROUT, 48),
 RECORDS = {b"NODE": NODE, b"EDGE": EDGE, b"ROUT": ROUT, b"RTEL": RTEL,
            b"LEVL": LEVL, b"CHNK": CHNK, b"TAGS": TAGS}
 REQUIRED = [b"STRS", b"NODE", b"EDGE", b"ROUT", b"RTEL", b"LEVL", b"CHNK", b"GEOM"]
-NONCRITICAL = {b"TAGS"}
+# Map layers (SPEC.md 1.7): not critical, decoded by tvrmap.py
+MAP_SECTIONS = {b"SRCS", b"MLAY", b"MCLS", b"MTIL", b"MDAT"}
+NONCRITICAL = {b"TAGS"} | MAP_SECTIONS
 FLAG_ELEVATION = 1
 KIND_FILE, KIND_NODE, KIND_EDGE, KIND_ROUTE = 0, 1, 2, 3
 # route roles (SPEC.md 4.6)
@@ -198,6 +202,7 @@ class Network:
         self.edges = []  # dict(start, end, name, pts=[(x,y,z)], tags)
         self.routes = []  # dict(name, entries=[(edge, rev[, gap])], alternate_of, role, part_of, tags)
         self.tags = {}
+        self.map = None  # a tvrmap.MapBuilder, written as map layers
 
     # -- geometry helpers
     def wrap(self, x):
@@ -417,6 +422,8 @@ class Network:
         tag_rows.sort()
         tags_tab = b"".join(TAGS.pack(*t) for t in tag_rows)
 
+        map_before, map_after = self.map.sections(self, sidx) if self.map else ([], [])
+
         enc = [s.encode("utf-8") for s in strings]
         offs = [0]
         for s in enc:
@@ -426,8 +433,8 @@ class Network:
         sections = [(b"STRS", strs, 0), (b"TAGS", tags_tab, len(tag_rows)),
                     (b"NODE", node_tab, len(self.nodes)), (b"EDGE", edge_tab, len(self.edges)),
                     (b"ROUT", rout_tab, len(self.routes)), (b"RTEL", rtel_tab, len(rtel)),
-                    (b"LEVL", levl_tab, len(level_tols)), (b"CHNK", chnk_tab, nchunks),
-                    (b"GEOM", bytes(geom), 0)]
+                    (b"LEVL", levl_tab, len(level_tols)), (b"CHNK", chnk_tab, nchunks)]
+        sections += map_before + [(b"GEOM", bytes(geom), 0)] + map_after
         table_off = HEADER.size
         pos = table_off + SECTION.size * len(sections)
         entries, body = [], bytearray()
@@ -582,6 +589,7 @@ class Tvr:
         self.p, self.q = p, q
         self.cs, self.zs, self.U = 10 ** p, 10 ** q, 360 * 10 ** p
         self.sections = {}
+        self.map_sections = {}
         spans = []
         for i in range(nsec):
             typ, sflags, off, length, crc, count = SECTION.unpack_from(b, toff + i * SECTION.size)
@@ -594,6 +602,10 @@ class Tvr:
             data = b[off:off + length]
             if zlib.crc32(data) & 0xFFFFFFFF != crc:
                 raise TvrError(f"CRC mismatch in {typ!r}")
+            if typ in MAP_SECTIONS:
+                self.map_sections[typ] = (data, count)
+                spans.append((off, off + length, typ))
+                continue
             known = typ in RECORDS or typ in (b"STRS", b"GEOM")
             if not known:
                 if sflags & 1:
@@ -871,6 +883,21 @@ def info(args):
         nb = sum(t.chunks[ci][1] for ci in range(lv[1], lv[1] + lv[2]))
         print(f"  level {li}: tolerance {lv[0] / 1000:g} m, {lv[2]} chunks, {nv} vertices, "
               f"{nb:,} payload bytes ({nb / max(1, nv - len(t.edges)):.2f} B/vector)")
+    if t.map_sections:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import tvrmap
+        m = tvrmap.MapReader(t)
+        stats = m.validate()
+        print("map sources:")
+        for i, src in enumerate(m.sources):
+            print(f"  {i}: {t.s(src[0])} ({t.s(src[1])}, {t.s(src[3])}) {t.s(src[2])}")
+        print("map layers:")
+        for st in stats:
+            if st.get("skipped"):
+                print(f"  layer {st['layer']}: unknown kind {st['kind']}, skipped")
+                continue
+            print(f"  layer {st['layer']} {st['name']!r} ({tvrmap.KIND_NAMES[st['kind']]}): {st['tiles']} tiles, "
+                  f"{st['bytes']:,} bytes ({st['raw']:,} uncompressed), per level {st['levels']}")
     for w in sorted(set(t.warnings)):
         print(f"warning: {w}")
     if args.compare:
@@ -962,6 +989,18 @@ def togpx(args):
     print(f"wrote {args.output}")
 
 
+def add_map(args):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import tvrmap
+    with open(args.file, "rb") as f:
+        buf = f.read()
+    Tvr(args.file).validate()
+    out = tvrmap.attach(buf, tvrmap.load_manifest(args.manifest))
+    with open(args.output, "wb") as f:
+        f.write(out)
+    print(f"wrote {args.output}: {len(out)} bytes")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -983,6 +1022,11 @@ def main(argv=None):
     g.add_argument("output")
     g.add_argument("--level", type=int, default=0)
     g.set_defaults(func=togpx)
+    mp = sub.add_parser("map", help="add map layers to a .tvr file")
+    mp.add_argument("file")
+    mp.add_argument("manifest", help="JSON file naming the sources and layers")
+    mp.add_argument("output")
+    mp.set_defaults(func=add_map)
     args = ap.parse_args(argv)
     try:
         args.func(args)

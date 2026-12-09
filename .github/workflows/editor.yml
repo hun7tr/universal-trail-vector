@@ -8,6 +8,7 @@ on:
     paths:
       - "apps/TrailEditor/**"
       - "Sources/UniversalTrailVector/**"
+      - "Sources/CZlib/**"
       - "Package.swift"
       - "testdata/**"
       - ".github/workflows/editor.yml"
@@ -15,6 +16,7 @@ on:
     paths:
       - "apps/TrailEditor/**"
       - "Sources/UniversalTrailVector/**"
+      - "Sources/CZlib/**"
       - "Package.swift"
       - "testdata/**"
       - ".github/workflows/editor.yml"
@@ -32,6 +34,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: swift --version
+      - name: zlib headers (map tiles)
+        run: test -f /usr/include/zlib.h || (apt-get update -qq && apt-get install -y -qq zlib1g-dev)
       - name: Test
         run: EDITORCORE_EXPORT_DIR="$PWD/tvr-export" swift test --package-path apps/TrailEditor/EditorCore
       - name: Cross-check written files with the Python prototype

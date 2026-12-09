@@ -54,9 +54,9 @@ public final class TrailNetwork {
     public let coordinatePrecision: Int
     public let elevationPrecision: Int
     public let hasElevation: Bool
-    public private(set) var nodes: [Node] = []
-    public private(set) var edges: [Edge] = []
-    public private(set) var routes: [Route] = []
+    public internal(set) var nodes: [Node] = []
+    public internal(set) var edges: [Edge] = []
+    public internal(set) var routes: [Route] = []
     public private(set) var fileTags: Tags = []
 
     private struct Key: Hashable { let x: Int32, y: Int32 }

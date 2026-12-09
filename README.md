@@ -15,6 +15,11 @@ iOS and macOS, open source and community driven.
   equal-ranking splits without forcing a hierarchy. Routes can say what they
   are (main route, detour, alternate start or end, access trail, section,
   group) and can contain gaps where the source data has holes.
+- **Map included, if you want:** optional map layers around the trail work
+  offline: elevation, land cover with forest types, water, past fire
+  perimeters, roads, surrounding paths and points such as trailheads, each with
+  its source, licence and attribution. The Teton test trail with every layer
+  for 1 km on each side is 555 KB.
 - **Ready for more:** every point on the trail has a stable position (edge +
   distance) for waypoints and community content in later versions.
 
@@ -25,15 +30,18 @@ iOS and macOS, open source and community driven.
 - [SPEC.md](SPEC.md): the format specification.
 - [Sources/UniversalTrailVector](Sources/UniversalTrailVector): the reference
   implementation, a Swift package for iOS, macOS and Linux (read, write,
-  validate, convert from and to GPX, "where am I on the trail").
+  validate, convert from and to GPX, "where am I on the trail", map layers).
 - [Sources/tvr](Sources/tvr): the `tvr` command-line tool.
 - [tools/prototype](tools/prototype): a Python prototype used to check the
   specification. It writes byte-for-byte the same files as the Swift package.
-- [testdata](testdata): test track and converted file.
+- [testdata](testdata): test track, converted file, the same with map layers,
+  and a small map sample with its input files.
 
 ## Swift package
 
-Requires Swift 5.9 or newer (macOS 13, iOS 16, or Linux). No dependencies.
+Requires Swift 5.9 or newer (macOS 13, iOS 16, or Linux). No dependencies
+besides zlib, which is part of macOS and iOS (on Linux: the `zlib1g-dev`
+package, already in the official Swift images).
 
 ```swift
 // Package.swift
@@ -86,6 +94,29 @@ for chunk in file.chunkIndices(level: 0, intersecting: nearby) {
 if let here = try file.nearestPosition(longitude: lon, latitude: lat) {
     let kilometer = file.routeDistances(route: 0, to: here).first.map { $0 / 1000 }
 }
+
+// Map layers (SPEC.md 1.7): tiles of the visible area, decoded on demand
+if let map = file.map {
+    for (i, layer) in map.layers.enumerated() {
+        for tile in file.mapTiles(layer: i, level: 0, intersecting: visibleArea) {
+            if layer.layerKind?.isRaster == true {
+                let cells = try file.decodeRasterTile(tile)    // elevation or class per cell
+            } else {
+                let features = try file.decodeVectorTile(tile) // lines, areas or points
+            }
+        }
+        let attribution = file.mapSource(layer: i).map { file.string($0.attribution) }
+    }
+}
+
+// Add map layers to a file
+var map = MapData()
+let osm = map.addSource(.init(name: "OpenStreetMap", license: "ODbL 1.0",
+                              attribution: "© OpenStreetMap contributors"))
+try map.addVectors(name: "Paths", kind: .lines, grid: 2700, classes: [.init(code: 201, name: "trail")],
+                   features: [.init(classIndex: 0, name: "Death Canyon Trail", parts: [pathPoints])],
+                   source: osm, tolerances: [1, 10])
+try map.attach(to: Data(contentsOf: trailURL)).write(to: outputURL)
 ```
 
 ## Command-line tool
@@ -101,6 +132,7 @@ tvr convert trail.tvr --level 2           # back to GPX, with less detail
 tvr inspect trail.tvr                     # check and describe a file
 tvr inspect trail.tvr --json              # the same for scripts
 tvr inspect trail.gpx                     # tracks of a GPX file and what it would become
+tvr map trail.tvr map.json -o out.tvr     # add map layers described by map.json
 tvr bench trail.tvr --gpx trail.gpx       # measure reading speed
 tvr synth testdata/teton-crest-trail.gpx long.tvr --copies 87  # 5,000 km test trail
 tvr help convert                          # all options of a command
@@ -139,7 +171,18 @@ detail with vertices and bytes; and the sections. `--all` lists every route
 and junction, `--edges` adds the edges, `--json` prints the same as JSON. For
 a GPX file it lists the tracks and shows what a conversion with default
 settings would give, including junctions and connected pieces, without
-writing a file.
+writing a file. For a file with map layers it lists every layer (kind, cell
+size or tolerances, tiles, cells or features, bytes) and the sources with
+their licence and attribution, and decodes every tile to check it.
+
+**map** adds map layers to a `.tvr` file, or replaces the ones it has. A JSON
+manifest lists the sources (name, licence, attribution, date, URL) and the
+layers with their input files: ESRI ASCII grids for elevation and land cover,
+GeoJSON for lines, areas and points, each class mapped to a code of SPEC.md
+Appendix A. See [testdata/map-sample](testdata/map-sample) for a complete
+example. The trail is copied unchanged and the new file is read back and
+checked before it is written. `--no-compression` stores the tiles without
+zlib.
 
 Exit status: 0 when everything worked, 1 when a file failed or is invalid,
 2 when the arguments are wrong.
@@ -175,7 +218,9 @@ Requires Python 3.9 or newer, no dependencies.
 python3 tools/prototype/tvr.py convert testdata/teton-crest-trail.gpx out.tvr
 python3 tools/prototype/tvr.py info out.tvr --compare testdata/teton-crest-trail.gpx
 python3 tools/prototype/tvr.py togpx out.tvr out.gpx --level 0
+python3 tools/prototype/tvr.py map out.tvr testdata/map-sample/manifest.json out-map.tvr
 python3 tools/prototype/test_tvr.py
+python3 tools/prototype/test_tvrmap.py
 ```
 
 ## Roadmap
@@ -184,6 +229,9 @@ python3 tools/prototype/test_tvr.py
 2. Swift package: read, write, convert from and to GPX: done
 3. Command-line tool: batch convert in both directions, inspect with network report and JSON: done
 4. macOS editor: view, edit and export trails: done (apps/TrailEditor)
+5. Map layers around the trail (elevation, land cover, water, fire perimeters,
+   roads, paths, points) in the specification, the Swift package and the
+   tool: done; junctions with surrounding paths as trail nodes: next
 
 ## Kurzfassung (Deutsch)
 
@@ -194,6 +242,10 @@ gespeichert, in Abschnitte geteilt und in mehreren Detailstufen abgelegt, damit
 eine App den ganzen Trail auf einmal zeigen und nur die Umgebung in voller
 Auflösung laden kann. Die Referenzimplementierung ist ein Swift-Paket für iOS,
 macOS und Linux mit GPX-Konverter und dem Kommandozeilen-Tool `tvr`.
+Optional enthält eine Datei auch die Grundkarte um den Weg herum (Höhendaten,
+Wald und Waldtyp, Gewässer, frühere Waldbrände, Straßen, umliegende Wege,
+Trailheads), damit sie ganz offline nutzbar ist; der Teton-Testweg mit allen
+Ebenen für 1 km zu beiden Seiten hat 555 KB.
 
 ## License
 

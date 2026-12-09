@@ -85,6 +85,8 @@ struct TVRReport: Codable {
     }
 
     struct Network: Codable {
+        /// Nodes tagged junction=yes: where paths of the map meet the trail.
+        var sidePathJunctions: Int = 0
         var nodes: Int
         var edges: Int
         var routes: Int
@@ -182,6 +184,8 @@ struct TVRReport: Codable {
     var edges: [Edge]
     var levels: [Level]
     var sections: [Section]
+    /// Map layers (SPEC.md 1.7), if the file has any.
+    var map: MapReport? = nil
 }
 
 struct GPXReport: Codable {
@@ -249,9 +253,8 @@ struct NetworkAnalysis {
             if e.endNode != e.startNode { nodeEdges[e.endNode].append(ei) }
         }
         var edgeRoutes = [[Int]](repeating: [], count: file.edges.count)
-        for (ri, r) in file.routes.enumerated() {
-            for entry in file.entries(route: ri) where !edgeRoutes[entry.edge].contains(ri)
-            {
+        for ri in file.routes.indices {
+            for entry in file.entries(route: ri) where !edgeRoutes[entry.edge].contains(ri) {
                 edgeRoutes[entry.edge].append(ri)
             }
         }

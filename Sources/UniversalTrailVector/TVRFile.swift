@@ -22,6 +22,9 @@ public final class TVRFile {
     public let levels: [LevelRecord]
     public let chunks: [ChunkRecord]
     public let sections: [SectionInfo]
+    /// Map layers (SPEC.md 1.7), nil if the file has none or they are broken
+    /// (then `warnings` says why).
+    public let map: TVRMap?
     public internal(set) var warnings: [String]
 
     /// Grid units per degree (10^p) and elevation units per meter (10^q).
@@ -66,6 +69,7 @@ public final class TVRFile {
         levels = p.levels
         chunks = p.chunks
         sections = p.sections
+        map = p.map
         warnings = p.warnings
         geometryRange = p.geometryRange
         edgeChunks = p.edgeChunks
@@ -243,6 +247,7 @@ private struct Parsed {
     var levels: [LevelRecord] = []
     var chunks: [ChunkRecord] = []
     var sections: [TVRFile.SectionInfo] = []
+    var map: TVRMap?
     var warnings: [String] = []
     var geometryRange: Range<Int> = 0 ..< 0
     var edgeChunks: [[Range<Int>]] = []
@@ -288,6 +293,7 @@ private struct Parsed {
             SectionType.chunks: TVRFormat.chunkRecordSize,
         ]
         var found: [UInt32: (range: Range<Int>, count: Int)] = [:]
+        var mapSections: [UInt32: (range: Range<Int>, count: Int)] = [:]
         var seen = Set<UInt32>()
         var spans: [(Range<Int>, String)] = []
         for i in 0 ..< sectionCount {
@@ -307,6 +313,13 @@ private struct Parsed {
             let range = Int(offset) ..< Int(offset + length)
             if verifyChecksums, CRC32.checksum(r.slice(range)) != crc {
                 throw TVRError("CRC mismatch in \(name)")
+            }
+            if SectionType.map.contains(type) { // checked below; a broken map does not stop the trail
+                mapSections[type] = (range, count)
+                spans.append((range, name))
+                sections.append(.init(type: name, offset: range.lowerBound, length: range.count, count: count,
+                                      critical: sflags & TVRFormat.sectionCritical != 0))
+                continue
             }
             let known = recordSizes[type] != nil || type == SectionType.strings || type == SectionType.geometry
             if !known {
@@ -486,6 +499,17 @@ private struct Parsed {
                 resolved.append(rg)
             }
             edgeChunks.append(resolved)
+        }
+
+        // Map layers (SPEC.md 1.7): readers MAY ignore them, so errors are warnings.
+        if !mapSections.isEmpty {
+            var g = 1
+            for _ in 0 ..< coordinatePrecision { g *= 10 }
+            do {
+                map = try TVRMap(r, sections: mapSections, stringCount: strings.count, gridUnits: g)
+            } catch {
+                warnings.append("map ignored: \(error)")
+            }
         }
     }
 }
