@@ -67,3 +67,4 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: python3 tools/prototype/test_tvr.py
+      - run: python3 tools/prototype/test_tvrmap.py
