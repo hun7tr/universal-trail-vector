@@ -1,6 +1,6 @@
 # Universal Trail Vector (`.tvr`) — Format Specification
 
-**Version 0.1 (draft)** · Status: work in progress, no compatibility guarantees before 1.0
+**Version 0.2 (draft)** · Status: work in progress, no compatibility guarantees before 1.0
 
 Universal Trail Vector is a compact binary file format for hiking trail
 geometry: from a day hike to a 5,000 km long-distance trail with branches and
@@ -39,7 +39,9 @@ A `.tvr` file describes a **trail network**, not just a single line.
   but it can be walked in both directions.
 - A **route** is a named, ordered walk through the network: a list of edges,
   each used forwards or backwards, where each edge ends at the node where the
-  next one begins.
+  next one begins. Where the source data has a hole (an unmapped connection,
+  a stretch through a town), a route MAY contain a **gap**: the next edge then
+  starts somewhere else (see 4.5).
 
 Edges can be shared by any number of routes. A trail that splits and later
 rejoins is simply two edges between the same two nodes; a trail that splits and
@@ -63,7 +65,23 @@ around a river section is stored as two routes, the alternate pointing to the
 official one. A trail that has an eastern and a western variant with equal
 standing is stored as two peer routes.
 
-### 1.3 Geometry: integer vectors with anchors
+### 1.3 Route roles and groups
+
+Every route MAY state its **role** (4.6): a main route, an alternate that
+leaves its parent and rejoins it (*detour*), an alternate start or end point
+(*terminus*), a side trail to a town or trailhead (*access*), a *section* of
+another route, or a *group* that only collects other routes. A route MAY also
+name the route it is **part of**: a section names the route it divides, and
+any route can belong to a group.
+
+Example from the Continental Divide Trail: the main route is divided into four
+state sections; the alternates are collected in one group per state; the
+Chief Mountain route is a terminus (it ends at a different border crossing),
+the Gila River route a detour, the trail into Silver City an access route.
+Roles and groups do not change the network: they tell an app how to present
+routes and when an alternate leads back to its parent.
+
+### 1.4 Geometry: integer vectors with anchors
 
 All coordinates live on a fixed integer grid:
 
@@ -86,18 +104,18 @@ without summing vectors from the beginning of the trail.
 Segments between vertices are always straight. Curved segment types are
 reserved for a future version (see 4.4, `geometry_kind`).
 
-### 1.4 Levels of detail
+### 1.5 Levels of detail
 
 A file contains one or more **levels**. Level 0 is the full-detail geometry.
 Every further level is a simplified version of all edges with a larger
-tolerance, for example 10 m, 40 m, 160 m, 640 m. A reader picks the coarsest
+tolerance, for example 160 m, 640 m, 2,560 m. A reader picks the coarsest
 level whose tolerance is below what is visible at the current zoom, and uses
 level 0 only where it needs full detail.
 
 Distances, positions and snapping MUST always be based on level 0. Higher
 levels are for display only.
 
-### 1.5 Trail positions and distances
+### 1.6 Trail positions and distances
 
 A **trail position** is a pair `(edge id, distance)`: the distance in
 millimeters from the start node of the edge, measured along its level-0
@@ -156,7 +174,7 @@ request and then only the chunks it needs.
 |-------:|-----:|--------|------------------------|-------------|
 | 0      | 8    | bytes  | `magic`                | `89 54 56 52 0D 0A 1A 0A` (`\x89TVR\r\n\x1a\n`) |
 | 8      | 2    | u16    | `version_major`        | 0 for this draft |
-| 10     | 2    | u16    | `version_minor`        | 1 for this draft |
+| 10     | 2    | u16    | `version_minor`        | 2 for this draft |
 | 12     | 4    | u32    | `header_size`          | 64 |
 | 16     | 4    | u32    | `flags`                | bit 0: file has elevation. Other bits 0. |
 | 20     | 1    | i8     | `coord_precision`      | `p`, 5 to 7 |
@@ -175,7 +193,14 @@ and the line-ending bytes detect files damaged by text-mode transfers.
 **Versioning.** A reader MUST reject a file whose `version_major` it does not
 support. A reader SHOULD accept a file with a higher `version_minor` than it
 knows, ignoring non-critical sections it does not understand. Before 1.0, any
-change may be incompatible.
+change may be incompatible: a reader of a draft version MUST reject a draft
+`version_minor` it does not know.
+
+Changes from 0.1 to 0.2: `RTEL` entries carry a gap bit, so the edge index
+moved from `e >> 1` to `e >> 2` (4.5); `ROUT` gained a role in `flags` and the
+field `part_of`, and groups have no entries (4.6); the recommended levels are
+160 m, 640 m and 2,560 m (8.1). A reader MAY still read 0.1 files: their entries
+use `e >> 1` and have no gaps, and their routes have role 0 and no `part_of`.
 
 ### 3.2 Section table
 
@@ -291,10 +316,25 @@ single correct method for noisy elevation data. Without elevation, both are 0.
 
 ### 4.5 `RTEL`: route edge lists
 
-An array of `u32` entries. Entry value `e` means: edge index `e >> 1`, walked
-forwards if `e & 1 == 0` and backwards (end node to start node) if `e & 1 == 1`.
+An array of `u32` entries. Entry value `e` means:
 
-Each route owns a contiguous range of entries (see 4.6).
+| Bits | Meaning |
+|------|---------|
+| 0    | 0: the edge is walked forwards (start node to end node); 1: backwards |
+| 1    | 1: **gap** before this entry: it does not continue where the previous entry ended |
+| 2–31 | edge index (`e >> 2`) |
+
+Each route owns a contiguous range of entries (see 4.6). The first entry of a
+route MUST NOT have the gap bit set.
+
+A gap says that the source data has no geometry between two places the route
+connects, for example an unmapped connection or a road walk through a town.
+Writers SHOULD NOT use gaps where the network has a connecting edge, and MUST
+NOT invent geometry to close a gap without marking it (for example with the
+edge tag `gap=yes`). A gap has no length: route lengths, ascent, descent and
+route positions count only the route's edges. Readers SHOULD show a gap, for
+example as a dashed straight line, and MUST NOT offer it as part of the trail
+for navigation.
 
 ### 4.6 `ROUT`: routes
 
@@ -304,21 +344,48 @@ Records of 48 bytes:
 |-------:|-----:|------|----------------|-------------|
 | 0      | 8    | u64  | `id`           | stable id, non-zero, unique among routes in the file |
 | 8      | 4    | u32  | `name`         | string index, 0 for none |
-| 12     | 4    | u32  | `flags`        | 0 |
+| 12     | 4    | u32  | `flags`        | bits 0–3: `role` (see below). Other bits 0. |
 | 16     | 4    | u32  | `alternate_of` | 0: not an alternate. Otherwise `parent route index + 1`. |
 | 20     | 4    | u32  | `first_entry`  | index of the first entry in `RTEL` |
-| 24     | 4    | u32  | `entry_count`  | number of entries, at least 1 |
-| 28     | 4    | u32  | reserved       | 0 |
+| 24     | 4    | u32  | `entry_count`  | number of entries; 0 only for a group |
+| 28     | 4    | u32  | `part_of`      | 0: none. Otherwise `route index + 1` of the route this one is part of. |
 | 32     | 8    | u64  | `length_mm`    | sum of the edge lengths |
 | 40     | 4    | u32  | `ascent_dm`    | total ascent in walking direction |
 | 44     | 4    | u32  | `descent_dm`   | total descent in walking direction |
 
+Roles:
+
+| `role` | Name     | Meaning |
+|-------:|----------|---------|
+| 0      | –        | not stated |
+| 1      | main     | a complete trail; several main routes are peers |
+| 2      | detour   | an alternate that leaves its parent and rejoins it |
+| 3      | terminus | an alternate start or end: one end on its parent, the other where the parent does not go |
+| 4      | access   | a side trail that connects the network to a town, trailhead, road or resupply |
+| 5      | section  | a named part of the route given in `part_of`, for example a state or a stage |
+| 6      | group    | a collection of routes; it has no entries of its own |
+
+Readers MUST treat the values 7 to 15 like 0. The role is a statement of the
+writer about intent; readers MUST NOT rely on it for the structure of the
+network (for example, check where a detour really rejoins its parent).
+
 Rules:
 
 - Consecutive entries MUST connect: the node where entry `k` ends (taking its
-  direction into account) MUST be the node where entry `k+1` starts.
+  direction into account) MUST be the node where entry `k+1` starts, unless
+  entry `k+1` has the gap bit (4.5).
+- A route with role 6 (group) MUST have `entry_count` 0, `length_mm`,
+  `ascent_dm` and `descent_dm` 0, and `first_entry` at most the number of
+  entries in `RTEL`. Every other route MUST have at least one entry.
 - `alternate_of` MUST NOT point to the route itself, and following
-  `alternate_of` links MUST NOT form a cycle.
+  `alternate_of` links MUST NOT form a cycle. It SHOULD NOT point to a group.
+- A detour SHOULD start and end at nodes of its parent; a terminus SHOULD have
+  exactly one end on its parent; an access route SHOULD have one end on another
+  route of the network.
+- `part_of` MUST NOT point to the route itself, and following `part_of` links
+  MUST NOT form a cycle. A section SHOULD be part of a route that is not a
+  group, and its edges SHOULD be edges of that route; other routes SHOULD be
+  part of a group, if of anything.
 - Every edge SHOULD be part of at least one route.
 
 ### 4.7 `LEVL`: levels of detail
@@ -469,7 +536,8 @@ are reproducible across platforms (`sqrt` is exactly rounded in IEEE 754;
   the last bits of floating-point arithmetic, but not by anything close to a
   millimeter, because the running sum restarts at every chunk.
 
-Distances along a route add up the `length_mm` of its edges in route order.
+Distances along a route add up the `length_mm` of its edges in route order;
+gaps (4.5) add nothing.
 
 ---
 
@@ -490,7 +558,9 @@ importing files from outside sources.
 5. Level-0 vertex counts match `vertex_count` in `EDGE`.
 6. Every chunk payload decodes to exactly `vertex_count − 1` vectors and
    uses exactly `geom_length` bytes; no varint is longer than 5 bytes.
-7. Routes connect as described in 4.6, and `alternate_of` has no cycles.
+7. Routes connect as described in 4.6 (except at gaps), groups have no
+   entries and all other routes have some, and `alternate_of` and `part_of`
+   have no cycles.
 8. `length_mm` and `start_mm` agree with section 6 within 1 mm per chunk.
 
 ---
@@ -501,6 +571,8 @@ importing files from outside sources.
 
 1. Read the source and build the network: each continuous line becomes an
    edge; line ends that coincide (after quantization) become shared nodes.
+   Where a route of the source has a hole, keep it as one route with a gap
+   (4.5) rather than splitting it into several routes or inventing a line.
 2. Quantize all vertices to the grid and drop consecutive duplicates.
 3. Optionally simplify level 0 with a small tolerance, for example 1 to 2 m,
    using Douglas–Peucker in 3D (horizontal and elevation in meters). In our
@@ -510,8 +582,13 @@ importing files from outside sources.
    increasing tolerances. Douglas–Peucker produces nested results by
    construction: with a larger tolerance it stops splitting earlier, so it
    keeps a subset of the vertices it keeps with a smaller one. A tolerance step
-   of about 4× per level works well, for example 10 m, 40 m, 160 m, 640 m,
-   2,560 m. Stop adding levels once a level hardly removes vertices.
+   of about 4× per level works well; the recommended levels are 160 m, 640 m
+   and 2,560 m. Finer levels do not pay off: a reader would pick a 10 m or 40 m
+   level only when the map shows a few tens of kilometers, and level 0 of such
+   an area is small enough to decode and draw (about 1,000 vertices for 40 km
+   of the Continental Divide Trail at 1 m). In that trail, the levels 10 m and
+   40 m took a third of the file (288 of 889 KB). Stop adding levels once a
+   level hardly removes vertices.
 5. Split each edge per level into chunks of at most 1,024 vertices, with
    one vertex of overlap.
 6. Compute lengths and chunk start distances on level 0 (section 6),
@@ -559,7 +636,11 @@ progressively then gets a complete overview first.
 - **Planning elsewhere:** the same, with the visible map area instead of the
   GPS position.
 - **Distance to a point ahead:** convert both trail positions to route
-  positions and subtract.
+  positions and subtract. A gap in the route between them adds no distance;
+  an app should say that the route has a gap there.
+- **Alternates:** the role of a route (4.6) tells whether an alternate leads
+  back to its parent (detour), ends somewhere else (terminus) or leads off the
+  trail (access); `part_of` groups routes for lists and filters.
 
 ---
 
@@ -574,18 +655,22 @@ to the level-0 geometry.
 |-------------------------------------------------------|----------:|----------------------------------------|
 | GPX source (with timestamps)                          | 301 KB    | –                                      |
 | Lossless: `p = 6`, `q = 1`, all points, level 0 only  | 13.8 KB   | 0 / 0                                  |
-| Lossless with 5 LOD levels                            | 20.0 KB   | 0 / 0                                  |
-| Default: `p = 5`, `q = 0`, 1 m, 5 LOD levels          | 12.9 KB   | 1.5 m / 1.1 m                          |
-| `p = 5`, `q = 0`, 2 m, 5 LOD levels                   | 11.5 KB   | 2.4 m / 1.9 m                          |
-| `p = 5`, `q = 0`, 5 m, 5 LOD levels                   | 9.8 KB    | 5.5 m / 4.2 m                          |
+| Lossless with 3 LOD levels                            | 15.2 KB   | 0 / 0                                  |
+| Default: `p = 5`, `q = 0`, 1 m, 3 LOD levels          | 9.3 KB    | 1.5 m / 1.1 m                          |
+| `p = 5`, `q = 0`, 2 m, 3 LOD levels                   | 7.9 KB    | 2.4 m / 1.9 m                          |
+| `p = 5`, `q = 0`, 5 m, 3 LOD levels                   | 6.2 KB    | 5.5 m / 4.2 m                          |
+| Default with the 0.1 levels 10 m and 40 m in addition | 12.9 KB   | 1.5 m / 1.1 m                          |
 
 Vertices per level with the default settings: 2,113 (level 0, 1 m),
-598 (10 m), 194 (40 m), 63 (160 m), 18 (640 m), 8 (2,560 m). Level 0 costs
-about 3 bytes per vertex.
+63 (160 m), 18 (640 m), 8 (2,560 m). Level 0 costs about 3 bytes per vertex.
+The 10 m and 40 m levels of version 0.1 had 598 and 194 vertices.
 
-Extrapolated to a 5,000 km trail at the same point density (factor 87): the
-GPX would be about 26 MB, a default `.tvr` under 1 MB including all levels,
-and the 160 m level about 5,500 vertices for the whole trail.
+Real long-distance trail: the Continental Divide Trail from OpenStreetMap
+(main route of 4,833 km and 33 alternates, 195 edges, with elevation from
+SRTM) is 601 KB with the default settings and 889 KB with the
+0.1 levels; the same data as GPX is 13.2 MB (2.1 MB gzip-compressed). Maximum
+deviation from the source points is 1.6 m horizontally and 1.5 m vertically.
+The data is not part of this repository.
 
 ---
 
@@ -634,9 +719,11 @@ and the 160 m level about 5,500 vertices for the whole trail.
   extension `.tvr` is also used by a few unrelated programs (Navicat, an old
   TrackView video format, VMware ThinApp); on Apple platforms the app's
   exported type identifier decides which app opens a file.
-- Default tolerances and chunk size, to be confirmed with benchmarks on a real
-  5,000 km trail.
-- Directory overhead: every edge needs at least one 64-byte chunk record per
-  level (in the test file 24 records, 1.5 KB of 12.9 KB). Networks with many
-  short edges might benefit from chunks that span several edges at coarse
-  levels.
+- Chunk size and level tolerances for networks very different from a
+  long-distance trail, such as a dense regional path network.
+- Directory overhead at coarse levels: every edge needs at least one 64-byte
+  chunk record per level, even where the level keeps only its two end
+  vertices. In the Continental Divide Trail (195 edges) the chunk records are
+  12.5 KB per level, 81 % of the 2,560 m level. Chunks that span several
+  edges at coarse levels would remove most of this; this needs a change to
+  `CHNK` and is left for a later version.

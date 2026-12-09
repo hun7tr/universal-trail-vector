@@ -44,11 +44,13 @@ public struct PackageCodec: TrailCodec {
         }
         let routes = file.routes.enumerated().map { i, r in
             TrailRoute(id: r.id, name: file.string(r.name),
-                       entries: file.routeEntries[r.firstEntry ..< r.firstEntry + r.entryCount].map {
-                           RouteEntry(edge: edges[$0.edge].id, reversed: $0.reversed)
+                       entries: file.entries(route: i).map {
+                           RouteEntry(edge: edges[$0.edge].id, reversed: $0.reversed, gapBefore: $0.gapBefore)
                        },
                        alternateOf: r.alternateOf.map { file.routes[$0].id },
-                       tags: dict(file.tags(.route, index: i)))
+                       tags: dict(file.tags(.route, index: i)),
+                       role: TrailRouteRole(rawValue: r.role.rawValue) ?? TrailRouteRole.none,
+                       partOf: r.partOf.map { file.routes[$0].id })
         }
         let network = TrailNetwork(nodes: nodes, edges: edges, routes: routes, tags: dict(file.tags(.file)))
 
@@ -121,10 +123,12 @@ public struct PackageCodec: TrailCodec {
                 guard let ei = edgeIndex[entry.edge] else {
                     throw TrailFileError("Route „\(r.name)“ verweist auf einen fehlenden Abschnitt.")
                 }
-                return PackageRouteEntry(edge: ei, reversed: entry.reversed)
+                return PackageRouteEntry(edge: ei, reversed: entry.reversed, gapBefore: entry.gapBefore)
             }
             net.addRoute(name: r.name, entries: entries, alternateOf: r.alternateOf.flatMap { routeIndex[$0] },
-                         tags: Self.ordered(r.tags), id: r.id)
+                         tags: Self.ordered(r.tags), id: r.id,
+                         role: UniversalTrailVector.RouteRole(flags: r.role.rawValue),
+                         partOf: r.partOf.flatMap { routeIndex[$0] })
         }
         for (k, v) in Self.ordered(network.tags) { net.setFileTag(k, v) }
         return (net, edgeIndex)

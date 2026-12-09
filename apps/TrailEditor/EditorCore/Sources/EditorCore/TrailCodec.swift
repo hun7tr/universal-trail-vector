@@ -7,7 +7,8 @@ public struct TVRWriteOptions: Hashable, Codable, Sendable {
     /// Elevation precision `q` (0 to 2).
     public var elevationPrecision: Int = 0
     /// Tolerances of the levels of detail above level 0, meters.
-    public var levelTolerances: [Double] = [10, 40, 160, 640, 2560]
+    /// Finer levels than 160 m do not pay off (SPEC.md 8.1).
+    public var levelTolerances: [Double] = [160, 640, 2560]
     /// Maximum vertices per chunk.
     public var maxChunkVertices: Int = 1024
     /// Informative tolerance of level 0 relative to the source, meters.

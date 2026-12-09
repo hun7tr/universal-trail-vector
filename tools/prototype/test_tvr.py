@@ -137,6 +137,65 @@ class TestNetwork(Base):
         with self.assertRaisesRegex(tvr.TvrError, "cycle"):
             tvr.Tvr(out).validate()
 
+    def test_route_with_gap(self):
+        net, trunk, west, east, branch = branching_network()
+        # West ends at E, Branch starts at J: the route jumps back with a gap
+        net.add_route("With gap", [(trunk, False), (west, False), (branch, False, True)])
+        out = self.path("n.tvr")
+        net.write(out, levels_m=(160,))
+        t = tvr.Tvr(out)
+        t.validate()
+        self.assertEqual(t.version, (0, 2))
+        self.assertEqual([e[2] for e in t.route_entries(t.routes[0])], [False, False, True])
+        self.assertEqual(t.routes[0][7], sum(t.edges[i][5] for i in (trunk, west, branch)))  # gap adds nothing
+        g = self.path("n.gpx")
+        run("togpx", out, g)
+        with open(g) as f:
+            text = f.read()
+        self.assertEqual(text.count("<trkseg>"), 2 + 1)  # route in two pieces, East on its own
+
+    def test_gap_on_first_entry_rejected(self):
+        with self.assertRaises(AssertionError):
+            net, trunk, *_ = branching_network()
+            net.add_route("Bad", [(trunk, False, True)])
+
+    def test_roles_groups_and_sections(self):
+        net, trunk, west, east, branch = branching_network()
+        main = net.add_route("Main", [(trunk, False), (west, False)], role=tvr.ROLE_MAIN)
+        alts = net.add_route("Alternates", [], role=tvr.ROLE_GROUP)
+        net.add_route("East", [(east, False)], alternate_of=main, role=tvr.ROLE_DETOUR, part_of=alts)
+        net.add_route("To the hut", [(branch, False)], alternate_of=main, role=tvr.ROLE_ACCESS, part_of=alts)
+        net.add_route("Section 1", [(trunk, False)], role=tvr.ROLE_SECTION, part_of=main)
+        out = self.path("n.tvr")
+        net.write(out, levels_m=(160,))
+        t = tvr.Tvr(out)
+        t.validate()
+        self.assertEqual([t.role(r) for r in t.routes], [1, 6, 2, 4, 5])
+        self.assertEqual([t.part_of(r) for r in t.routes], [None, None, alts, alts, main])
+        grp = t.routes[alts]
+        self.assertEqual((grp[5], grp[7], grp[8], grp[9]), (0, 0, 0, 0))
+        g = self.path("n.gpx")
+        run("togpx", out, g)  # the group has no track
+        run("info", out)
+        with open(g) as f:
+            self.assertNotIn("<name>Alternates</name>", f.read())
+
+    def test_group_needs_no_entries_and_others_need_some(self):
+        net, trunk, *_ = branching_network()
+        with self.assertRaises(AssertionError):
+            net.add_route("Group with entries", [(trunk, False)], role=tvr.ROLE_GROUP)
+        with self.assertRaises(AssertionError):
+            net.add_route("Empty", [])
+
+    def test_part_of_cycle_rejected(self):
+        net, trunk, west, east, branch = branching_network()
+        net.add_route("A", [(west, False)], role=tvr.ROLE_SECTION, part_of=1)
+        net.add_route("B", [(east, False)], role=tvr.ROLE_SECTION, part_of=0)
+        out = self.path("n.tvr")
+        net.write(out)
+        with self.assertRaisesRegex(tvr.TvrError, "part_of cycle"):
+            tvr.Tvr(out).validate()
+
     def test_antimeridian(self):
         net = tvr.Network(5, 0, False)
         net.add_line([(179.9990 + i * 0.0001, -16.5, None) for i in range(10)]
@@ -165,6 +224,15 @@ class TestCorruption(Base):
             if bytes(buf[pos:pos + 4]) == typ:
                 return pos
         raise KeyError(typ)
+
+    def patch_section(self, buf, typ, fn):
+        """Lets fn change a section's bytes in place, then fixes its CRC."""
+        pos = self.section_entry(buf, typ)
+        off, length = struct.unpack_from("<QQ", buf, pos + 8)
+        data = bytearray(buf[off:off + length])
+        fn(data)
+        buf[off:off + length] = data
+        struct.pack_into("<I", buf, pos + 24, zlib.crc32(bytes(data)) & 0xFFFFFFFF)
 
     def reseal(self, buf):
         n = struct.unpack_from("<I", buf, 24)[0]
@@ -208,6 +276,44 @@ class TestCorruption(Base):
         self.reseal(buf)
         with self.assertRaisesRegex(tvr.TvrError, "major version"):
             tvr.Tvr(self.write(buf))
+
+    def test_unknown_draft_minor_rejected(self):
+        _, buf = self.make()
+        struct.pack_into("<H", buf, 10, 3)
+        self.reseal(buf)
+        with self.assertRaisesRegex(tvr.TvrError, "draft version 0.3"):
+            tvr.Tvr(self.write(buf))
+
+    def test_reads_version_0_1(self):
+        path, buf = self.make()
+        new = tvr.Tvr(path)
+
+        def old_rtel(data):
+            for i in range(0, len(data), 4):
+                v = struct.unpack_from("<I", data, i)[0]
+                self.assertFalse(v & 2)
+                struct.pack_into("<I", data, i, (v >> 2) << 1 | (v & 1))
+        self.patch_section(buf, b"RTEL", old_rtel)
+        struct.pack_into("<H", buf, 10, 1)
+        self.reseal(buf)
+        old = tvr.Tvr(self.write(buf))
+        old.validate()
+        self.assertEqual(old.version, (0, 1))
+        self.assertEqual(old.entries, new.entries)
+        self.assertEqual(old.role(old.routes[0]), tvr.ROLE_NONE)
+
+    def test_group_with_length_rejected(self):
+        net, trunk, *_ = branching_network()
+        net.add_route("Trunk", [(trunk, False)])
+        net.add_route("Group", [], role=tvr.ROLE_GROUP)
+        out = self.path("g.tvr")
+        net.write(out, levels_m=())
+        with open(out, "rb") as f:
+            buf = bytearray(f.read())
+        self.patch_section(buf, b"ROUT", lambda d: struct.pack_into("<Q", d, 48 + 32, 5))
+        self.reseal(buf)
+        with self.assertRaisesRegex(tvr.TvrError, "group has no entries"):
+            tvr.Tvr(self.write(buf)).validate()
 
 
 if __name__ == "__main__":

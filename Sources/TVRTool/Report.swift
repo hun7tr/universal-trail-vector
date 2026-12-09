@@ -107,10 +107,19 @@ struct TVRReport: Codable {
         var lengthKm: Double
         var ascentM: Double
         var descentM: Double
+        /// What the route is, as the file states it: main, detour, terminus,
+        /// access, section or group. Nil when not stated.
+        var role: String?
         /// Index of the parent route, for an alternate.
         var alternateOf: Int?
         /// Indices of routes that are alternates of this one.
         var alternates: [Int]
+        /// Index of the route or group this route is part of.
+        var partOf: Int?
+        /// Indices of routes that are part of this one (sections, or the members of a group).
+        var parts: [Int]
+        /// Places where the route has no geometry and continues elsewhere.
+        var gaps: Int
         var start: Position?
         var end: Position?
         var loop: Bool
@@ -241,8 +250,7 @@ struct NetworkAnalysis {
         }
         var edgeRoutes = [[Int]](repeating: [], count: file.edges.count)
         for (ri, r) in file.routes.enumerated() {
-            for entry in file.routeEntries[r.firstEntry ..< r.firstEntry + r.entryCount]
-                where !edgeRoutes[entry.edge].contains(ri)
+            for entry in file.entries(route: ri) where !edgeRoutes[entry.edge].contains(ri)
             {
                 edgeRoutes[entry.edge].append(ri)
             }
@@ -280,17 +288,15 @@ struct NetworkAnalysis {
 extension TVRFile {
     /// Start and end node of a route, following the direction of its entries.
     func routeEnds(_ route: Int) -> (start: Int, end: Int)? {
-        let r = routes[route]
-        guard r.entryCount > 0 else { return nil }
-        let first = routeEntries[r.firstEntry], last = routeEntries[r.firstEntry + r.entryCount - 1]
+        let list = entries(route: route)
+        guard let first = list.first, let last = list.last else { return nil }
         let fe = edges[first.edge], le = edges[last.edge]
         return (first.reversed ? fe.endNode : fe.startNode, last.reversed ? le.startNode : le.endNode)
     }
 
     func routeNodes(_ route: Int) -> [Int] {
-        let r = routes[route]
         var out: [Int] = []
-        for entry in routeEntries[r.firstEntry ..< r.firstEntry + r.entryCount] {
+        for entry in entries(route: route) {
             let e = edges[entry.edge]
             out += [e.startNode, e.endNode]
         }
@@ -362,8 +368,11 @@ enum Reports {
                 index: ri, id: hexID(r.id), name: file.string(r.name), edges: r.entryCount,
                 lengthKm: round3(Double(r.lengthMM) / 1e6),
                 ascentM: Double(r.ascentDM) / 10, descentM: Double(r.descentDM) / 10,
+                role: r.role == .none ? nil : r.role.name,
                 alternateOf: r.alternateOf,
                 alternates: file.routes.indices.filter { file.routes[$0].alternateOf == ri },
+                partOf: r.partOf, parts: file.parts(of: ri),
+                gaps: file.entries(route: ri).filter(\.gapBefore).count,
                 start: ends.map { file.position(ofNode: $0.start) }, end: ends.map { file.position(ofNode: $0.end) },
                 loop: ends.map { $0.start == $0.end } ?? false,
                 junctions: passed.count, joinsParent: joinsParent
