@@ -253,9 +253,8 @@ struct NetworkAnalysis {
             if e.endNode != e.startNode { nodeEdges[e.endNode].append(ei) }
         }
         var edgeRoutes = [[Int]](repeating: [], count: file.edges.count)
-        for (ri, r) in file.routes.enumerated() {
-            for entry in file.entries(route: ri) where !edgeRoutes[entry.edge].contains(ri)
-            {
+        for ri in file.routes.indices {
+            for entry in file.entries(route: ri) where !edgeRoutes[entry.edge].contains(ri) {
                 edgeRoutes[entry.edge].append(ri)
             }
         }
