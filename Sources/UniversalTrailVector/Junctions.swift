@@ -17,7 +17,7 @@ import Foundation
 /// 3. Otherwise the end moves to that point, which becomes a cut of the line;
 ///    a vertex within `mergeRadius` is used instead of a new point, so that no
 ///    tiny edges appear.
-/// A line no shorter than its own tolerance never gets both ends on one node.
+/// A line shorter than `4 × tolerance` never gets both ends on one node.
 /// Lines that only cross each other are not cut.
 struct LineJoiner {
     typealias Point = TrailNetwork.Point
