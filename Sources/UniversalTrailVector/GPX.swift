@@ -180,12 +180,23 @@ public struct GPXConversionOptions {
     public var coordinatePrecision = 5
     public var elevationPrecision = 0
     public var simplifyMeters = 1.0
-    /// Joins tracks that touch: a line end that comes within this many meters
-    /// of another line, or of a distant part of its own line, is moved onto it,
-    /// and that line is split there, so that side trails and alternates get a
-    /// junction. 0 joins only line ends that fall on the same grid position, as
-    /// the prototype does. Lines that only cross are not split.
+    /// Joins tracks that touch, so that side trails and alternates get
+    /// junctions: a line end that comes within this many meters of another
+    /// line, or of a distant part of its own line, is moved onto it, and that
+    /// line is split there. 0 joins only line ends that fall on the same grid
+    /// position, as the prototype does. See also `findsSharedStretches` and
+    /// `findsCrossings`.
     public var snapMeters = 0.0
+    /// With `snapMeters` above 0: where a track runs along another track
+    /// within that distance for 5 times that distance or 50 m, whichever is
+    /// more, the stretch is stored once, and the junctions go where the
+    /// tracks come together and part. The same holds along an earlier part of
+    /// the track itself (10 times or 100 m): a track that comes back the way
+    /// it went gets a spur.
+    public var findsSharedStretches = true
+    /// With `snapMeters` above 0: tracks that cross, or a track that crosses
+    /// itself, get a junction there.
+    public var findsCrossings = true
     public var write = TrailNetwork.WriteOptions()
     public var generator = "Universal Trail Vector (Swift)"
     public init() {}
@@ -194,9 +205,10 @@ public struct GPXConversionOptions {
 extension TrailNetwork {
     /// Builds a network from GPX: each track segment or route becomes an edge,
     /// coinciding ends become shared nodes, and consecutive connecting lines
-    /// are chained into routes. With `snapMeters` above 0, line ends near
-    /// another line are joined to it and that line is split into several
-    /// edges (see `LineJoiner`). Warnings name lines that were skipped.
+    /// are chained into routes. With `snapMeters` above 0, lines that touch,
+    /// cross or run along each other are joined and split into several edges
+    /// (see `LineJoiner`), and each line's route runs over the edges it uses.
+    /// Warnings name lines that were skipped.
     public static func fromGPX(_ gpx: GPXDocument, options: GPXConversionOptions = .init()) throws
         -> (network: TrailNetwork, warnings: [String])
     {
@@ -205,7 +217,8 @@ extension TrailNetwork {
         let net = try TrailNetwork(coordinatePrecision: options.coordinatePrecision,
                                    elevationPrecision: options.elevationPrecision, hasElevation: hasZ)
         var warnings: [String] = []
-        var edgeList: [Int] = []
+        // Each line's route entries, in order; a route of its own unless it connects to the line before.
+        var chains: [(name: String, entries: [RouteEntry])] = []
         if options.snapMeters > 0 {
             guard options.snapMeters.isFinite, options.snapMeters <= 1000 else {
                 throw TVRError("the snap distance must be 0 to 1000 meters, not \(options.snapMeters)")
@@ -217,6 +230,9 @@ extension TrailNetwork {
                 var pts: [Point] = []
                 pts.reserveCapacity(line.points.count)
                 for p in line.points {
+                    guard p.longitude.isFinite, p.latitude.isFinite, abs(p.longitude) <= 180, abs(p.latitude) <= 90 else {
+                        throw TVRError("line \"\(line.name)\": position \(p.longitude), \(p.latitude) is not a valid longitude and latitude")
+                    }
                     if let last = pts.last, last.longitude == p.longitude, last.latitude == p.latitude { continue }
                     pts.append(p)
                 }
@@ -227,33 +243,87 @@ extension TrailNetwork {
                     warnings.append("skipped line \"\(line.name)\" with fewer than 2 distinct points")
                 }
             }
-            var joiner = LineJoiner(lines: lines, tolerance: options.snapMeters,
-                                    gridMeters: 111_319.49 / net.cs)
+            var joiner = LineJoiner(lines: lines, tolerance: options.snapMeters, gridMeters: 111_319.49 / net.cs)
+            joiner.findsSharedStretches = options.findsSharedStretches
+            joiner.findsCrossings = options.findsCrossings
             joiner.run()
-            for (li, pieces) in joiner.pieces().enumerated() {
-                for piece in pieces {
-                    if let ei = net.addLine(piece, name: names[li], simplifyMeters: options.simplifyMeters) {
-                        edgeList.append(ei)
-                    } else {
-                        warnings.append("skipped a piece of line \"\(names[li])\" shorter than the grid")
+
+            // Own pieces become edges; a shared stretch uses the edges of the line it follows.
+            var paths: [[LineJoiner.Step]] = []
+            var lineEdges: [[(edge: Int?, start: Double, end: Double)]] = []
+            for li in lines.indices {
+                let pieces = joiner.pieces(of: li)
+                let path = joiner.path(of: li, pieces: pieces)
+                var own = Set<Int>()
+                for step in path {
+                    if case let .piece(k) = step { own.insert(k) }
+                }
+                var edges: [(edge: Int?, start: Double, end: Double)] = []
+                for (k, piece) in pieces.enumerated() {
+                    var edge: Int?
+                    if own.contains(k) {
+                        edge = net.addLine(piece.points, name: names[li], simplifyMeters: options.simplifyMeters)
+                        if edge == nil, piece.end > piece.start {
+                            warnings.append("skipped a piece of line \"\(names[li])\" shorter than the grid")
+                        }
+                    }
+                    edges.append((edge, piece.start, piece.end))
+                }
+                paths.append(path)
+                lineEdges.append(edges)
+            }
+            for li in lines.indices {
+                var entries: [RouteEntry] = []
+                for step in paths[li] {
+                    switch step {
+                    case let .piece(k):
+                        if let e = lineEdges[li][k].edge { entries.append(RouteEntry(edge: e, reversed: false)) }
+                    case let .shared(stretch):
+                        let lo = min(stretch.from, stretch.to), hi = max(stretch.from, stretch.to)
+                        let inside = lineEdges[stretch.target].compactMap { item -> Int? in
+                            guard let e = item.edge, item.start >= lo - 1e-6, item.end <= hi + 1e-6,
+                                  item.end > item.start || (item.start > lo && item.start < hi) else { return nil }
+                            return e
+                        }
+                        if stretch.from <= stretch.to {
+                            entries += inside.map { RouteEntry(edge: $0, reversed: false) }
+                        } else {
+                            entries += inside.reversed().map { RouteEntry(edge: $0, reversed: true) }
+                        }
                     }
                 }
+                // Split a line's route where its edges do not connect, so that every route is valid.
+                var current: [RouteEntry] = []
+                var previousEnd: Int?
+                for entry in entries {
+                    let e = net.edges[entry.edge]
+                    let (from, to) = entry.reversed ? (e.endNode, e.startNode) : (e.startNode, e.endNode)
+                    if let p = previousEnd, p != from {
+                        chains.append((names[li], current))
+                        current = []
+                    }
+                    current.append(entry)
+                    previousEnd = to
+                }
+                if !current.isEmpty { chains.append((names[li], current)) }
             }
         } else {
             for line in gpx.lines {
                 if let ei = net.addLine(line.points, name: line.name, simplifyMeters: options.simplifyMeters) {
-                    edgeList.append(ei)
+                    chains.append((line.name, [RouteEntry(edge: ei, reversed: false)]))
                 } else {
                     warnings.append("skipped line \"\(line.name)\" with fewer than 2 distinct points")
                 }
             }
         }
-        var groups: [[Int]] = []
-        for ei in edgeList {
-            if let last = groups.last?.last, net.edges[last].endNode == net.edges[ei].startNode {
-                groups[groups.count - 1].append(ei)
+        func startNode(_ r: RouteEntry) -> Int { r.reversed ? net.edges[r.edge].endNode : net.edges[r.edge].startNode }
+        func endNode(_ r: RouteEntry) -> Int { r.reversed ? net.edges[r.edge].startNode : net.edges[r.edge].endNode }
+        var groups: [(name: String, entries: [RouteEntry])] = []
+        for chain in chains {
+            if let last = groups.last?.entries.last, endNode(last) == startNode(chain.entries[0]) {
+                groups[groups.count - 1].entries += chain.entries
             } else {
-                groups.append([ei])
+                groups.append(chain)
             }
         }
         for g in groups {
@@ -261,9 +331,9 @@ extension TrailNetwork {
             if groups.count == 1, let n = gpx.name, !n.isEmpty {
                 name = n
             } else {
-                name = net.edges[g[0]].name
+                name = g.name
             }
-            net.addRoute(name: name, entries: g.map { RouteEntry(edge: $0, reversed: false) })
+            net.addRoute(name: name, entries: g.entries)
         }
         for (key, value) in [("name", gpx.name), ("description", gpx.description),
                              ("attribution", gpx.attribution), ("license", gpx.license)]

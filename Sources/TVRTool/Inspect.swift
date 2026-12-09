@@ -17,8 +17,8 @@ enum Inspect {
                   heights and distances in m)
       --all       list every route and junction (default: the first 20)
       --edges     also list the edges
-      --snap 10   for GPX files: how close (meters) a track end must come to
-                  another track to be joined to it, as in "tvr convert"
+      --snap 10   for GPX files: how close (meters) tracks must come to be
+                  joined, as in "tvr convert"
 
     Exit status: 0 when every file is valid, 1 otherwise.
     ("tvr info" is the same command.)
@@ -242,7 +242,7 @@ enum Inspect {
         var notes: [String] = []
         if n.pieces > 1 {
             notes.append("The trail falls apart into \(n.pieces) pieces that do not touch. When converting GPX, "
-                + "a track joins another one only where its end comes within the snap distance "
+                + "tracks join only where they cross or come within the snap distance "
                 + "(tvr convert --snap, default \(Text.meters(Convert.defaultSnapMeters))).")
         }
         if n.edgesWithoutRoute > 0 {
@@ -290,7 +290,7 @@ enum Inspect {
         }
         out.append("")
         if let c = g.conversion {
-            let snap = c.snapMeters > 0 ? ", track ends joined within \(Text.meters(c.snapMeters))" : ""
+            let snap = c.snapMeters > 0 ? ", tracks joined within \(Text.meters(c.snapMeters))" : ""
             out.append("As .tvr (default settings\(snap)): "
                 + "\(Text.bytes(c.bytes)), \(Text.percent(c.shareOfGPX, of: 1)) of the GPX")
             out.append("  \(Text.plural(c.nodes, "node")), \(Text.plural(c.edges, "edge")), "

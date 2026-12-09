@@ -28,12 +28,14 @@ enum Convert {
                            elevation in steps of 10^-0 m = 1 m (0 to 2)
       --simplify 1         leave out points that lie within 1 m of the line
                            (0 keeps every point)
-      --snap 10            join tracks that touch: a track end within 10 m of
-                           another track (or of a distant part of its own
-                           track) is moved onto it, and that track is split
-                           there, so side trails and alternates get junctions.
+      --snap 10            join tracks that touch, so side trails and
+                           alternates get junctions: a track end within 10 m
+                           of another track is moved onto it; tracks that
+                           cross get a junction there; where a track runs
+                           within 10 m of another (or comes back the way it
+                           went) for 50 m or more, that stretch is stored once
+                           and the junction goes where they part.
                            0 joins only track ends on exactly the same point.
-                           Tracks that only cross are not joined.
       --levels 10,40,160,640,2560
                            levels of detail: how far each may deviate from full
                            detail, in meters ("none": full detail only)
@@ -50,7 +52,7 @@ enum Convert {
     written. Exit status: 0 when every file was converted, 1 otherwise.
     """
 
-    /// Track ends this close to another track are joined to it (`--snap`).
+    /// Tracks this close to each other are joined (`--snap`).
     static let defaultSnapMeters = 10.0
 
     enum Direction: String {
