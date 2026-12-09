@@ -215,7 +215,7 @@ public struct MapRasterTile: Hashable {
     /// Cells with data.
     public var count: Int
 
-    public subscript(column: Int, row: Int) -> Int32? {
+    public subscript(column column: Int, row row: Int) -> Int32? {
         let i = row * MapFormat.tileSize + column
         return hasData[i] ? values[i] : nil
     }

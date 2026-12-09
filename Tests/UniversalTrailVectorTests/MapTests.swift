@@ -115,7 +115,12 @@ final class MapTests: XCTestCase {
                         raster: .init(column: 248_880, row: 166_680, columns: 4, rows: 4, values: cv,
                                       hasData: [Bool](repeating: true, count: 16)),
                         classes: classes, levels: 2)
-        let wiggle = (0 ..< 50).map { k in (longitude: -110.8 + Double(k) * 0.0004, latitude: 43.7 + (k % 2 == 0 ? 0 : 0.00005)) }
+        var wiggle: [(longitude: Double, latitude: Double)] = []
+        for k in 0 ..< 50 {
+            let lon: Double = -110.8 + Double(k) * 0.0004
+            let lat: Double = 43.7 + (k % 2 == 0 ? 0.0 : 0.00005)
+            wiggle.append((longitude: lon, latitude: lat))
+        }
         try m.addVectors(name: "Paths", kind: .lines, grid: 2700, classes: [.init(code: 201, name: "trail")],
                          features: [.init(classIndex: 0, name: "Death Canyon Trail", parts: [wiggle])],
                          tolerances: [0, 10])
@@ -163,14 +168,15 @@ final class MapTests: XCTestCase {
         let col = Int(((180 - 110.8) * 3600).rounded()), row = Int(((90 - 43.7) * 3600).rounded())
         XCTAssertNil(e0[column: col % 256, row: row % 256])
         XCTAssertEqual(e0[column: col % 256 + 1, row: row % 256], 2003)
-        XCTAssertEqual(e0[column: col % 256 + 9, row: row % 256 + 5], 2000 + 27 - 25 - (45 % 4))
+        XCTAssertEqual(e0[column: col % 256 + 9, row: row % 256 + 5], 2001) // 2000 + 27 - 25 - 45 % 4
         XCTAssertEqual(t0.bbox, MapFormat.tileBox(column: t0.column, row: t0.row, cellsPerDegree: 3600, gridUnits: 100_000))
         var sums: [Int: (Int, Int)] = [:]
         for j in 0 ..< 6 {
             for i in 0 ..< 10 where !(i == 0 && j == 0) {
                 let key = ((row + j) / 4) * 100_000 + (col + i) / 4
                 let v = 2000 + 3 * i - 5 * j - (i * j) % 4
-                sums[key] = ((sums[key]?.0 ?? 0) + v, (sums[key]?.1 ?? 0) + 1)
+                let old = sums[key] ?? (0, 0)
+                sums[key] = (old.0 + v, old.1 + 1)
             }
         }
         var level1: [Int: Int32] = [:]
