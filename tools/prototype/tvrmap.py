@@ -4,7 +4,9 @@ Non-normative, pure Python standard library like tvr.py. `MapBuilder` collects
 sources and layers and turns them into the sections SRCS, MLAY, MCLS, MTIL and
 MDAT when `tvr.Network.write` runs. `MapReader` decodes and checks them.
 """
+import json
 import math
+import os
 import struct
 import zlib
 
@@ -323,10 +325,11 @@ def simplify(points, tol_m, cs):
         for k in range(a + 1, b):
             px, py = xy[k][0] - ax, xy[k][1] - ay
             if L2 == 0:
-                d = math.hypot(px, py)
+                ex, ey = px, py
             else:
                 t = max(0.0, min(1.0, (px * dx + py * dy) / L2))
-                d = math.hypot(px - t * dx, py - t * dy)
+                ex, ey = px - t * dx, py - t * dy
+            d = math.sqrt(ex * ex + ey * ey)  # not hypot: other languages must get the same bits
             if d > best:
                 best, bi = d, k
         if best > tol_m:
@@ -632,3 +635,230 @@ class MapReader:
         if next_tile != len(self.tiles):
             raise MapError("tiles not covered by layers")
         return stats
+
+
+# --------------------------------------------------------------------------
+# Input files: a manifest with ESRI ASCII grids and GeoJSON (`tvr.py map`)
+# --------------------------------------------------------------------------
+def read_ascii_grid(path):
+    """ESRI ASCII grid: returns (header dict, rows of floats or None)."""
+    with open(path) as f:
+        tokens = f.read().split()
+    head, pos = {}, 0
+    while pos < len(tokens) and not _is_number(tokens[pos]):
+        head[tokens[pos].lower()] = float(tokens[pos + 1])
+        pos += 2
+    ncols, nrows = int(head["ncols"]), int(head["nrows"])
+    nodata = head.get("nodata_value")
+    vals = tokens[pos:]
+    if len(vals) != ncols * nrows:
+        raise MapError(f"{path}: {len(vals)} values for {ncols} x {nrows} cells")
+    rows = []
+    for j in range(nrows):
+        row = []
+        for v in vals[j * ncols:(j + 1) * ncols]:
+            x = float(v)
+            row.append(None if nodata is not None and x == nodata else x)
+        rows.append(row)
+    return head, rows
+
+
+def _is_number(t):
+    try:
+        float(t)
+        return True
+    except ValueError:
+        return False
+
+
+def grid_origin(head, grid, path):
+    """Column and row of the grid's north-west cell on a map grid of `grid` cells per degree."""
+    if "xllcenter" in head or "yllcenter" in head:
+        raise MapError(f"{path}: use xllcorner and yllcorner")
+    size = head["cellsize"]
+    if abs(size * grid - 1) > 1e-6:
+        raise MapError(f"{path}: cell size {size} is not 1/{grid} degree")
+    col = (head["xllcorner"] + 180) * grid
+    row = (90 - head["yllcorner"]) * grid - head["nrows"]
+    c, r = rnd(col), rnd(row)
+    if abs(col - c) > 1e-3 or abs(row - r) > 1e-3:
+        raise MapError(f"{path}: corner is not on the 1/{grid} degree grid")
+    return c, r
+
+
+def _class_key(v):
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return str(v)
+
+
+def _classes(layer):
+    classes, index = [], {}
+    for c in layer.get("classes", []):
+        index[_class_key(c["value"])] = len(classes)
+        code = int(c["code"])
+        classes.append((code, c.get("name") or CODES.get(code, ""), str(c.get("source_code", ""))))
+    return classes, index
+
+
+def area_m2(ring):
+    """Area of a ring of (lon, lat) in square meters, local approximation."""
+    lat0 = ring[0][1]
+    kx = 111319.49 * math.cos(math.radians(lat0))
+    ky = 110946.26
+    a = 0.0
+    n = len(ring)
+    for i in range(n):
+        x1, y1 = ring[i]
+        x2, y2 = ring[(i + 1) % n]
+        a += (x1 * kx) * (y2 * ky) - (x2 * kx) * (y1 * ky)
+    return abs(a) / 2
+
+
+def read_geojson_features(path, kind, layer, index):
+    with open(path, encoding="utf-8") as f:
+        doc = json.load(f)
+    feats = doc["features"] if doc.get("type") == "FeatureCollection" else [doc]
+    cprop = layer.get("class_property", "class")
+    nprop = layer.get("name_property", "name")
+    aprop = layer.get("attribute_property")
+    out = []
+    for f in feats:
+        props = f.get("properties") or {}
+        key = _class_key(props.get(cprop))
+        if key not in index:
+            continue  # classes that the manifest does not list are left out
+        name = props.get(nprop) or ""
+        attr = int(props.get(aprop) or 0) if aprop else 0
+        g = f.get("geometry") or {}
+        t, co = g.get("type"), g.get("coordinates")
+        if kind == LINES and t in ("LineString", "MultiLineString"):
+            parts = [co] if t == "LineString" else co
+            out.append((index[key], name, attr, [[(p[0], p[1]) for p in part] for part in parts]))
+        elif kind == AREAS and t in ("Polygon", "MultiPolygon"):
+            for poly in ([co] if t == "Polygon" else co):
+                out.append((index[key], name, attr, [[(p[0], p[1]) for p in ring] for ring in poly]))
+        elif kind == POINTS and t in ("Point", "MultiPoint"):
+            for p in ([co] if t == "Point" else co):
+                out.append((index[key], name, attr, [[(p[0], p[1])]]))
+    return out
+
+
+def load_manifest(path):
+    """Reads a map manifest (JSON) and the files it names into a MapBuilder."""
+    base = os.path.dirname(os.path.abspath(path))
+    with open(path, encoding="utf-8") as f:
+        man = json.load(f)
+    m = MapBuilder()
+    for s in man.get("sources", []):
+        m.add_source(s["name"], s.get("license", ""), s.get("attribution", ""), s.get("date", ""), s.get("url", ""))
+    kinds = {v: k for k, v in KIND_NAMES.items()}
+    for lay in man["layers"]:
+        kind = kinds[lay["kind"]]
+        file = os.path.join(base, lay["file"])
+        source = lay.get("source")
+        grid = int(lay["grid"])
+        classes, index = _classes(lay)
+        if kind in (ELEVATION, CLASSES):
+            head, rows = read_ascii_grid(file)
+            col0, row0 = grid_origin(head, grid, file)
+            if kind == ELEVATION:
+                unit = int(lay.get("unit_mm", 1000))
+                vals = [[None if v is None else rnd(v * 1000 / unit) for v in row] for row in rows]
+            else:
+                vals = [[index.get(_class_key(v)) if v is not None else None for v in row] for row in rows]
+            m.add_raster(lay["name"], kind, grid, col0, row0, vals, source=source, classes=classes,
+                         unit_mm=int(lay.get("unit_mm", 1000)), levels=int(lay.get("levels", 1)))
+        else:
+            feats = read_geojson_features(file, kind, lay, index)
+            drop = {index[_class_key(v)] for v in lay.get("coarse_drop_classes", []) if _class_key(v) in index}
+            min_area = float(lay.get("coarse_min_area_m2", 0))
+
+            def keep(k, f, drop=drop, min_area=min_area, kind=kind):
+                if f[0] in drop:
+                    return False
+                return not (kind == AREAS and min_area > 0 and area_m2(f[3][0]) < min_area)
+            tols = [float(t) for t in lay.get("tolerances", [0.0])]
+            m.add_vectors(lay["name"], kind, grid, classes, feats, source=source, tolerances_m=tols,
+                          keep_at_level=keep)
+    return m
+
+
+# --------------------------------------------------------------------------
+# Adding a map to an existing file
+# --------------------------------------------------------------------------
+class _Grid:
+    """What MapBuilder needs from tvr.Network: the file's grid."""
+
+    def __init__(self, p):
+        self.cs = 10 ** p
+        self.U = 360 * self.cs
+
+    def wrap(self, x):
+        h = self.U // 2
+        while x >= h:
+            x -= self.U
+        while x < -h:
+            x += self.U
+        return x
+
+    def quantize(self, lon, lat, ele):
+        return (self.wrap(rnd(lon * self.cs)), rnd(lat * self.cs), 0)
+
+
+def attach(buf, builder):
+    """Returns the bytes of the file `buf` with the map of `builder`, replacing any map it has.
+
+    The trail sections are copied unchanged; only STRS grows by the map's strings.
+    The result equals what tvr.Network.write gives with the same map.
+    """
+    head = struct.unpack_from("<8sHHIIbbHIIQ4iII", buf, 0)
+    p, nsec, toff = head[5], head[8], head[10]
+    secs = []
+    for i in range(nsec):
+        typ, flags, off, length, crc, count = struct.unpack_from("<4sIQQII", buf, toff + 32 * i)
+        secs.append([typ, flags, bytes(buf[off:off + length]), count])
+    strs = next(s for s in secs if s[0] == b"STRS")[2]
+    n = struct.unpack_from("<I", strs, 0)[0]
+    offs = struct.unpack_from(f"<{n + 1}I", strs, 4)
+    base = 4 * (n + 2)
+    strings = [strs[base + offs[i]:base + offs[i + 1]].decode("utf-8") for i in range(n)]
+    index = {}
+    for i, s in enumerate(strings):
+        index.setdefault(s, i)
+
+    def sidx(s):
+        s = s or ""
+        if s not in index:
+            index[s] = len(strings)
+            strings.append(s)
+        return index[s]
+    before, after = builder.sections(_Grid(p), sidx)
+    enc = [s.encode("utf-8") for s in strings]
+    o = [0]
+    for e in enc:
+        o.append(o[-1] + len(e))
+    new_strs = struct.pack("<I", len(enc)) + struct.pack(f"<{len(o)}I", *o) + b"".join(enc)
+    kept = [s for s in secs if s[0] not in MAP_SECTIONS]
+    out = []
+    for typ, flags, data, count in kept:
+        if typ == b"GEOM":
+            continue
+        out.append((typ, flags, new_strs if typ == b"STRS" else data, count))
+    geom = next(s for s in secs if s[0] == b"GEOM")
+    out += [(t, 0, d, c) for t, d, c in before] + [(b"GEOM", geom[1], geom[2], geom[3])]
+    out += [(t, 0, d, c) for t, d, c in after]
+    pos = 64 + 32 * len(out)
+    table, body = b"", bytearray()
+    for typ, flags, data, count in out:
+        pad = (-pos) % 8
+        body += b"\0" * pad
+        pos += pad
+        table += struct.pack("<4sIQQII", typ, flags, pos, len(data), zlib.crc32(data) & 0xFFFFFFFF, count)
+        body += data
+        pos += len(data)
+    hdr = bytearray(buf[:64])
+    struct.pack_into("<I", hdr, 24, len(out))
+    struct.pack_into("<Q", hdr, 32, 64)
+    struct.pack_into("<I", hdr, 60, zlib.crc32(bytes(hdr[:60]) + table) & 0xFFFFFFFF)
+    return bytes(hdr) + table + bytes(body)

@@ -1,0 +1,312 @@
+{
+ "sources": [
+  {
+   "name": "USGS 3D Elevation Program (3DEP), 1/3 arc-second",
+   "license": "Public domain",
+   "attribution": "USGS 3DEP",
+   "date": "2026-12-08",
+   "url": "https://www.usgs.gov/3d-elevation-program"
+  },
+  {
+   "name": "LANDFIRE 2024 Existing Vegetation Type",
+   "license": "Public domain",
+   "attribution": "LANDFIRE (USGS, USDA Forest Service)",
+   "date": "2024",
+   "url": "https://landfire.gov"
+  },
+  {
+   "name": "USGS National Hydrography Dataset (NHD)",
+   "license": "Public domain",
+   "attribution": "USGS NHD",
+   "date": "2023"
+  },
+  {
+   "name": "OpenStreetMap, via Overture Maps 2026-11-18.0",
+   "license": "ODbL 1.0",
+   "attribution": "© OpenStreetMap contributors",
+   "date": "2026-11-18",
+   "url": "https://www.openstreetmap.org/copyright"
+  }
+ ],
+ "layers": [
+  {
+   "name": "Elevation",
+   "kind": "elevation",
+   "source": 0,
+   "file": "elevation.asc",
+   "grid": 10800,
+   "levels": 3,
+   "unit_mm": 1000
+  },
+  {
+   "name": "Land cover",
+   "kind": "classes",
+   "source": 1,
+   "file": "landcover.asc",
+   "grid": 3600,
+   "levels": 3,
+   "classes": [
+    {
+     "value": 7011,
+     "code": 121,
+     "name": "Rocky Mountain Aspen Forest and Woodland",
+     "source_code": "7011"
+    },
+    {
+     "value": 7050,
+     "code": 113,
+     "name": "Rocky Mountain Lodgepole Pine Forest",
+     "source_code": "7050"
+    },
+    {
+     "value": 7055,
+     "code": 111,
+     "name": "Rocky Mountain Subalpine Dry-Mesic Spruce-Fir Forest and Woodland",
+     "source_code": "7055"
+    },
+    {
+     "value": 7056,
+     "code": 111,
+     "name": "Rocky Mountain Subalpine Mesic-Wet Spruce-Fir Forest and Woodland",
+     "source_code": "7056"
+    },
+    {
+     "value": 7106,
+     "code": 140,
+     "name": "Northern Rocky Mountain Montane-Foothill Deciduous Shrubland",
+     "source_code": "7106"
+    },
+    {
+     "value": 7126,
+     "code": 141,
+     "name": "Inter-Mountain Basins Montane Sagebrush Steppe",
+     "source_code": "7126"
+    },
+    {
+     "value": 7139,
+     "code": 150,
+     "name": "Northern Rocky Mountain Lower Montane-Foothill-Valley Grassland",
+     "source_code": "7139"
+    },
+    {
+     "value": 7140,
+     "code": 150,
+     "name": "Northern Rocky Mountain Subalpine-Upper Montane Grassland",
+     "source_code": "7140"
+    },
+    {
+     "value": 7145,
+     "code": 150,
+     "name": "Rocky Mountain Subalpine-Montane Mesic Meadow",
+     "source_code": "7145"
+    },
+    {
+     "value": 7166,
+     "code": 112,
+     "name": "Middle Rocky Mountain Montane Douglas-fir Forest and Woodland",
+     "source_code": "7166"
+    },
+    {
+     "value": 7292,
+     "code": 180,
+     "name": "Open Water",
+     "source_code": "7292"
+    },
+    {
+     "value": 7298,
+     "code": 190,
+     "name": "Developed-High Intensity",
+     "source_code": "7298"
+    },
+    {
+     "value": 7299,
+     "code": 190,
+     "name": "Developed-Roads",
+     "source_code": "7299"
+    },
+    {
+     "value": 7901,
+     "code": 190,
+     "name": "Western Cool Temperate Urban Evergreen Forest",
+     "source_code": "7901"
+    },
+    {
+     "value": 7921,
+     "code": 190,
+     "name": "Western Cool Temperate Developed Evergreen Forest",
+     "source_code": "7921"
+    },
+    {
+     "value": 9017,
+     "code": 152,
+     "name": "Rocky Mountain Alpine-Montane Wet Meadow",
+     "source_code": "9017"
+    },
+    {
+     "value": 9018,
+     "code": 160,
+     "name": "Rocky Mountain Cliff Canyon and Massive Bedrock",
+     "source_code": "9018"
+    },
+    {
+     "value": 9019,
+     "code": 122,
+     "name": "Rocky Mountain Lower Montane-Foothill Riparian Woodland",
+     "source_code": "9019"
+    },
+    {
+     "value": 9021,
+     "code": 140,
+     "name": "Rocky Mountain Subalpine-Montane Riparian Shrubland",
+     "source_code": "9021"
+    },
+    {
+     "value": 9022,
+     "code": 122,
+     "name": "Rocky Mountain Subalpine-Montane Riparian Woodland",
+     "source_code": "9022"
+    },
+    {
+     "value": 9519,
+     "code": 140,
+     "name": "Rocky Mountain Lower Montane-Foothill Riparian Shrubland",
+     "source_code": "9519"
+    },
+    {
+     "value": 9828,
+     "code": 150,
+     "name": "Interior Western North American Temperate Ruderal Grassland",
+     "source_code": "9828"
+    }
+   ]
+  },
+  {
+   "name": "Water areas",
+   "kind": "areas",
+   "source": 2,
+   "file": "water.geojson",
+   "grid": 2700,
+   "tolerances": [
+    2,
+    10
+   ],
+   "coarse_min_area_m2": 2000,
+   "classes": [
+    {
+     "value": "see",
+     "code": 351,
+     "source_code": "NHD FCode 39004"
+    },
+    {
+     "value": "sumpf",
+     "code": 355,
+     "source_code": "NHD FCode 46600"
+    }
+   ]
+  },
+  {
+   "name": "Streams",
+   "kind": "lines",
+   "source": 2,
+   "file": "streams.geojson",
+   "grid": 2700,
+   "tolerances": [
+    2,
+    10
+   ],
+   "coarse_drop_classes": [
+    "bach_zeitweise"
+   ],
+   "classes": [
+    {
+     "value": "bach_staendig",
+     "code": 301,
+     "source_code": "NHD FCode 46006"
+    },
+    {
+     "value": "bach_zeitweise",
+     "code": 302,
+     "source_code": "NHD FCode 46003"
+    }
+   ]
+  },
+  {
+   "name": "Roads",
+   "kind": "lines",
+   "source": 3,
+   "file": "roads.geojson",
+   "grid": 2700,
+   "tolerances": [
+    2,
+    10
+   ],
+   "classes": [
+    {
+     "value": "residential",
+     "code": 214,
+     "source_code": "highway=residential"
+    },
+    {
+     "value": "service",
+     "code": 215,
+     "source_code": "highway=service"
+    },
+    {
+     "value": "unclassified",
+     "code": 214,
+     "source_code": "highway=unclassified"
+    }
+   ]
+  },
+  {
+   "name": "Paths",
+   "kind": "lines",
+   "source": 3,
+   "file": "paths.geojson",
+   "grid": 2700,
+   "tolerances": [
+    1,
+    10
+   ],
+   "classes": [
+    {
+     "value": "footway",
+     "code": 202,
+     "source_code": "highway=footway"
+    },
+    {
+     "value": "path",
+     "code": 201,
+     "source_code": "highway=path"
+    }
+   ]
+  },
+  {
+   "name": "Points",
+   "kind": "points",
+   "source": 3,
+   "file": "points.geojson",
+   "grid": 2700,
+   "tolerances": [
+    0
+   ],
+   "classes": [
+    {
+     "value": "parkplatz",
+     "code": 509,
+     "source_code": "amenity=parking"
+    },
+    {
+     "value": "toilette",
+     "code": 510,
+     "source_code": "amenity=toilets"
+    },
+    {
+     "value": "trailhead",
+     "code": 501,
+     "source_code": "derived from path ends near roads and parking"
+    }
+   ]
+  }
+ ]
+}

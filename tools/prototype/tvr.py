@@ -9,6 +9,7 @@ Usage:
                  [--simplify 1.0] [--levels 160,640,2560] [--chunk 1024]
   tvr.py info FILE.tvr [--compare SOURCE.gpx]
   tvr.py togpx FILE.tvr OUT.gpx [--level 0]
+  tvr.py map FILE.tvr MANIFEST.json OUT.tvr   (add map layers, see tvrmap.py)
 """
 import argparse
 import math
@@ -988,6 +989,18 @@ def togpx(args):
     print(f"wrote {args.output}")
 
 
+def add_map(args):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import tvrmap
+    with open(args.file, "rb") as f:
+        buf = f.read()
+    Tvr(args.file).validate()
+    out = tvrmap.attach(buf, tvrmap.load_manifest(args.manifest))
+    with open(args.output, "wb") as f:
+        f.write(out)
+    print(f"wrote {args.output}: {len(out)} bytes")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1009,6 +1022,11 @@ def main(argv=None):
     g.add_argument("output")
     g.add_argument("--level", type=int, default=0)
     g.set_defaults(func=togpx)
+    mp = sub.add_parser("map", help="add map layers to a .tvr file")
+    mp.add_argument("file")
+    mp.add_argument("manifest", help="JSON file naming the sources and layers")
+    mp.add_argument("output")
+    mp.set_defaults(func=add_map)
     args = ap.parse_args(argv)
     try:
         args.func(args)

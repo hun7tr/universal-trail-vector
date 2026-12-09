@@ -17,6 +17,7 @@ import tvrmap  # noqa: E402
 TESTDATA = os.path.join(HERE, "..", "..", "testdata")
 TETON_MAP = os.path.join(TESTDATA, "teton-crest-trail-map.tvr")
 TETON = os.path.join(TESTDATA, "teton-crest-trail.tvr")
+SAMPLE = os.path.join(TESTDATA, "map-sample")
 
 
 def small_network():
@@ -170,6 +171,47 @@ class TestVector(Base):
         self.assertEqual(len(r.tiles), 1)
         cx = (r.tiles[0][11] + r.tiles[0][13]) // 2
         self.assertEqual(r.tiles[0][8], (cx + 180 * 10 ** 5) * 2700 // (256 * 10 ** 5))
+
+
+class TestManifest(Base):
+    def test_sample_is_reproduced(self):
+        """testdata/map-sample/string-lake.tvr is what `tvr.py map` writes from the manifest."""
+        out = os.path.join(self.tmp.name, "s.tvr")
+        self.assertEqual(tvr.main(["map", TETON, os.path.join(SAMPLE, "manifest.json"), out]), 0)
+        with open(out, "rb") as a, open(os.path.join(SAMPLE, "string-lake.tvr"), "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        t = tvr.Tvr(out)
+        t.validate()
+        stats = tvrmap.MapReader(t).validate()
+        self.assertEqual([st["name"] for st in stats],
+                         ["Elevation", "Land cover", "Water areas", "Streams", "Roads", "Paths", "Points"])
+        self.assertEqual(stats[3]["levels"], [8, 5])  # intermittent streams left out of level 1
+
+    def test_attach_equals_writing_with_map(self):
+        plain, with_map = os.path.join(self.tmp.name, "a.tvr"), os.path.join(self.tmp.name, "b.tvr")
+        net = small_network()
+        net.write(plain, levels_m=(10, 40))
+        net.map = tvrmap.load_manifest(os.path.join(SAMPLE, "manifest.json"))
+        net.write(with_map, levels_m=(10, 40))
+        with open(plain, "rb") as a, open(with_map, "rb") as b:
+            self.assertEqual(tvrmap.attach(a.read(), net.map), b.read())
+
+    def test_attach_replaces_a_map(self):
+        with open(os.path.join(SAMPLE, "string-lake.tvr"), "rb") as f:
+            buf = f.read()
+        m = tvrmap.MapBuilder()
+        m.add_vectors("Points", tvrmap.POINTS, 2700, [(501, "trailhead", "")], [(0, "TH", 0, [[(-110.73, 43.79)]])],
+                      tolerances_m=(0.0,))
+        p = os.path.join(self.tmp.name, "r.tvr")
+        with open(p, "wb") as f:
+            f.write(tvrmap.attach(buf, m))
+        t = tvr.Tvr(p)
+        t.validate()
+        r = tvrmap.MapReader(t)
+        r.validate()
+        self.assertEqual(len(r.layers), 1)
+        with open(TETON, "rb") as f:
+            self.assertEqual(tvr.Tvr(TETON).sections[b"GEOM"][0], t.sections[b"GEOM"][0])
 
 
 class TestTetonMap(unittest.TestCase):
