@@ -1010,7 +1010,7 @@ settings of 8.5 and zlib:
 | Roads | OpenStreetMap | 2 | 53 features, 5.7 km | 1.1 KB |
 | Paths | OpenStreetMap | 7 | 95 features, 110 km | 11.2 KB |
 | Points (peaks, passes, campsites, trailheads, …) | OpenStreetMap | 5 | 50 features | 0.3 KB |
-| **Whole file** with trail, names and tables | | | | **558.9 KB** |
+| **Whole file** with trail, names and tables | | | | **555.2 KB** |
 
 Elevation is 83 % of the file. Along the whole Continental Divide Trail
 (4,833 km, 8,379 km² of corridor) the same settings come to about 36 MB, of
